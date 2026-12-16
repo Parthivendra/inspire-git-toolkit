@@ -84,6 +84,7 @@ gs()  { _inspire_git_toolkit gs "\$@"; }
 gq()  { _inspire_git_toolkit gq "\$@"; }
 gqa() { _inspire_git_toolkit gqa "\$@"; }
 gl()  { _inspire_git_toolkit gl "\$@"; }
+gi()  { _inspire_git_toolkit gi "\$@"; }
 igt() { _inspire_git_toolkit igt "\$@"; }
 $ZSH_END
 EOF

@@ -9,6 +9,7 @@
 #    gq   — Manual quick commit (with conventional-commit validation)
 #    gqa  — Smart automated commit (change analysis + split modes)
 #    gl   — Pretty git log (last 10)
+#    gi   — Initialize a repository with a universal .gitignore
 #
 #  All functions support -h / --help for usage information.
 #
@@ -36,6 +37,39 @@ CYAN='\033[0;36m'
 BOLD='\033[1m'
 RESET='\033[0m'
 
+# Offer initialization once a toolkit command is used outside a repository.
+_inspire_require_repo() {
+    git rev-parse --is-inside-work-tree >/dev/null 2>&1 && return 0
+    echo -e "${YELLOW}This directory is not a Git repository.${RESET}"
+    printf 'Would you like to create one here? [y/N] '
+    local answer
+    IFS= read -r answer || answer=""
+    case "$answer" in
+        [yY]|[yY][eE][sS]) git init || return 1 ;;
+        *) echo "No changes made."; return 1 ;;
+    esac
+}
+
+# Refresh tracking data quietly and report divergence without changing branches.
+_inspire_warn_sync() {
+    local upstream counts ahead behind branch
+    upstream=$(git rev-parse --abbrev-ref --symbolic-full-name '@{upstream}' 2>/dev/null) || return 0
+    git fetch --quiet 2>/dev/null || {
+        echo -e "${YELLOW}Could not check the remote just now; showing your local status.${RESET}"
+        return 0
+    }
+    counts=$(git rev-list --left-right --count "HEAD...$upstream" 2>/dev/null) || return 0
+    read -r ahead behind <<< "$counts"
+    branch=${upstream#*/}
+    if (( ahead > 0 && behind > 0 )); then
+        echo -e "${YELLOW}Your local branch has diverged from ${upstream}.${RESET}"
+    elif (( behind > 0 )); then
+        echo -e "${YELLOW}There are $behind new commit(s) on ${upstream}.${RESET}"
+    elif (( ahead > 0 )); then
+        echo -e "${CYAN}Your branch is $ahead commit(s) ahead of ${upstream}.${RESET}"
+    fi
+}
+
 
 # ================================================================
 #  gs — Pretty Git Status
@@ -62,10 +96,8 @@ gs() {
         return 0
     fi
 
-    if ! git rev-parse --is-inside-work-tree > /dev/null 2>&1; then
-        echo -e "${YELLOW}Warning: Not a git repository.${RESET}"
-        return 1
-    fi
+    _inspire_require_repo || return 0
+    _inspire_warn_sync
 
     local branch
     branch=$(git branch --show-current 2>/dev/null)
@@ -133,10 +165,7 @@ gq() {
         return 0
     fi
 
-    if ! git rev-parse --is-inside-work-tree > /dev/null 2>&1; then
-        echo -e "${RED}❌ Not inside a git repository.${RESET}"
-        return 1
-    fi
+    _inspire_require_repo || return 0
 
     if [[ -z "$(git status --porcelain)" ]]; then
         echo -e "${YELLOW}⚠️  Nothing to commit — working tree clean.${RESET}"
@@ -203,6 +232,8 @@ gq() {
 #    gqa [-h|--help]  → show this help message
 # ================================================================
 gqa() {
+
+    _inspire_require_repo || return 0
 
     # ── Help check (must come before other flag parsing) ─────────
     for arg in "$@"; do
@@ -858,11 +889,69 @@ gl() {
         return 0
     fi
 
-    if ! git rev-parse --is-inside-work-tree > /dev/null 2>&1; then
-        echo -e "${YELLOW}⚠️  Not a git repository.${RESET}"
-        return 1
-    fi
+    _inspire_require_repo || return 0
+    _inspire_warn_sync
     git log --oneline --graph --decorate -10
+}
+
+# Initialize a repository and create a broad OS/editor .gitignore baseline.
+gi() {
+    if [[ "$1" == "-h" || "$1" == "--help" ]]; then
+        echo "Usage: gi"
+        echo "Initialize a Git repository and create a universal .gitignore."
+        return 0
+    fi
+    if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+        echo -e "${YELLOW}This directory is already inside a Git repository.${RESET}"
+        return 0
+    fi
+    git init || return 1
+    if [[ -e .gitignore ]]; then
+        echo -e "${YELLOW}Keeping existing .gitignore; no file was overwritten.${RESET}"
+    else
+        cat > .gitignore <<'GITIGNORE'
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+.Spotlight-V100/
+.Trashes/
+ehthumbs.db
+
+# Linux / Unix
+*~
+.directory
+.Trash-*
+.nfs*
+core
+
+# Windows
+Thumbs.db
+Thumbs.db:encryptable
+ehthumbs.db
+Desktop.ini
+$RECYCLE.BIN/
+*.lnk
+
+# Editors and IDEs
+.vscode/
+.idea/
+*.swp
+*.swo
+*.bak
+*.tmp
+*.orig
+*.rej
+*~
+
+# Logs and temporary files
+*.log
+*.temp
+*.cache
+GITIGNORE
+        echo -e "${GREEN}Created a universal .gitignore.${RESET}"
+    fi
 }
 
 igt() {
@@ -878,7 +967,11 @@ igt() {
             ;;
 
         version)
-            echo "Inspire Git Toolkit v1.1.0"
+            echo "Inspire Git Toolkit v2.0.0"
+            ;;
+
+        init|gi)
+            gi
             ;;
 
         *)
@@ -888,6 +981,7 @@ igt() {
             echo "  igt update"
             echo "  igt uninstall"
             echo "  igt version"
+            echo "  igt init       Initialize Git and create a universal .gitignore"
             ;;
     esac
 }

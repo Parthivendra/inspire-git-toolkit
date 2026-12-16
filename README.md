@@ -7,6 +7,7 @@ gs   →  pretty git status
 gq   →  quick conventional commit + validation
 gqa  →  smart automated commit (analysis + split modes)
 gl   →  pretty git log
+gi   →  initialize a repository with a universal .gitignore
 ```
 
 ---
@@ -159,6 +160,8 @@ gl
 
 * Git
 * Bash 4 or newer
+
+Use `gi` to create a repository and a universal OS/editor `.gitignore`. `gs` and `gl` quietly fetch tracking data when an upstream is configured and report whether the branch is ahead, behind, or diverged. Toolkit commands used outside a repository offer to initialize one first.
 
 > macOS users:
 
