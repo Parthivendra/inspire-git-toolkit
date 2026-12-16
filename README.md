@@ -17,10 +17,12 @@ gl   →  pretty git log
 curl -fsSL https://raw.githubusercontent.com/parthivendra/inspire-git-toolkit/main/install.sh | bash
 ```
 
-Then reload your shell:
+The installer detects whether you use Bash or zsh and configures the matching startup file. Then reload your shell:
 
 ```bash
-source ~/.bashrc   # or ~/.zshrc
+source ~/.bashrc   # Bash users
+# or
+source ~/.zshrc    # zsh users
 ```
 
 ---
@@ -33,9 +35,11 @@ mkdir -p ~/.local/share
 curl -o ~/.local/share/inspire-git-toolkit.sh \
 https://raw.githubusercontent.com/parthivendra/inspire-git-toolkit/main/inspire-git-toolkit.sh
 
-echo 'source ~/.local/share/inspire-git-toolkit.sh' >> ~/.bashrc   # or ~/.zshrc
+echo 'source ~/.local/share/inspire-git-toolkit.sh' >> ~/.bashrc
 source ~/.bashrc
 ```
+
+For zsh, do not source the Bash script directly. Install with the one-line installer instead; it adds zsh functions that run the toolkit under Bash.
 
 ---
 
@@ -154,13 +158,15 @@ gl
 ## ⚙️ Requirements
 
 * Git
-* Bash 4+
+* Bash 4 or newer
 
 > macOS users:
 
 ```bash
 brew install bash
 ```
+
+The macOS default interactive shell is usually zsh, while the script itself is written in Bash. These are separate shells: changing your login shell to zsh does not make Bash syntax run in zsh. macOS also includes an older Bash 3.2, which is too old for this toolkit's associative arrays. The installer checks for Bash 4+ and, for zsh users, sets up small zsh wrappers to run each toolkit command with the newer Bash. After installing Bash with Homebrew, run the installer again.
 
 ---
 
@@ -184,7 +190,7 @@ Combine **navigation + environment activation + git status** into one command.
 ```bash
 # ================================================================
 #  Custom Workspace Shortcuts
-#  Add these to your inspire-git-toolkit.sh or ~/.bashrc
+#  Add these to your inspire-git-toolkit.sh or shell startup file
 # ================================================================
 
 myproject() {

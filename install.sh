@@ -3,12 +3,15 @@ set -e
 
 # ================================================
 # Inspire Git Toolkit - Installer
-# Supports: install / update / uninstall
+# Supports Bash and zsh users on macOS and Linux
 # ================================================
 
 VERSION="1.1.0"
 URL="https://raw.githubusercontent.com/parthivendra/inspire-git-toolkit/main/inspire-git-toolkit.sh"
 DEST="$HOME/.local/share/inspire-git-toolkit.sh"
+SOURCE_LINE="source \"$DEST\""
+ZSH_START='# >>> inspire-git-toolkit >>>'
+ZSH_END='# <<< inspire-git-toolkit <<<'
 
 CYAN='\033[0;36m'
 GREEN='\033[0;32m'
@@ -16,75 +19,81 @@ YELLOW='\033[1;33m'
 RED='\033[0;31m'
 RESET='\033[0m'
 
-# ── Detect shell config ──────────────────────────
-if [[ "$SHELL" == *"zsh" ]]; then
-    SHELL_RC="$HOME/.zshrc"
-else
-    SHELL_RC="$HOME/.bashrc"
-fi
+case "${SHELL##*/}" in
+    zsh) SHELL_KIND=zsh; SHELL_RC="$HOME/.zshrc" ;;
+    *)   SHELL_KIND=bash; SHELL_RC="$HOME/.bashrc" ;;
+esac
 
-SOURCE_LINE="source $DEST"
+remove_zsh_block() {
+    [ -f "$SHELL_RC" ] || return 0
+    awk -v start="$ZSH_START" -v end="$ZSH_END" '
+        $0 == start { skip=1; next }
+        $0 == end { skip=0; next }
+        !skip { print }
+    ' "$SHELL_RC" > "${SHELL_RC}.tmp"
+    mv "${SHELL_RC}.tmp" "$SHELL_RC"
+}
 
-# =================================================
-# 🧹 UNINSTALL MODE
-# =================================================
 if [[ "$1" == "--uninstall" ]]; then
-    echo -e "${RED}🧹 Uninstalling Inspire Git Toolkit...${RESET}"
-
+    echo -e "${RED}Uninstalling Inspire Git Toolkit...${RESET}"
     rm -f "$DEST"
-
-    if grep -Fxq "$SOURCE_LINE" "$SHELL_RC" 2>/dev/null; then
-        grep -Fxv "$SOURCE_LINE" "$SHELL_RC" > "${SHELL_RC}.tmp"
+    if [[ "$SHELL_KIND" == zsh ]]; then
+        remove_zsh_block
+    elif [[ -f "$SHELL_RC" ]]; then
+        grep -Fxv "$SOURCE_LINE" "$SHELL_RC" > "${SHELL_RC}.tmp" || true
         mv "${SHELL_RC}.tmp" "$SHELL_RC"
-        echo -e "${GREEN}✅ Removed from ${SHELL_RC}${RESET}"
     fi
-
-    echo -e "${GREEN}✔ Uninstalled successfully.${RESET}"
-    echo -e "Reload shell: ${CYAN}source $SHELL_RC${RESET}"
+    echo -e "${GREEN}Uninstalled. Reload $SHELL_RC to finish.${RESET}"
     exit 0
 fi
 
-# =================================================
-# 📥 INSTALL / UPDATE
-# =================================================
+echo -e "${CYAN}Inspire Git Toolkit v${VERSION}${RESET}"
+command -v curl >/dev/null 2>&1 || { echo -e "${RED}curl is required.${RESET}"; exit 1; }
 
-echo -e "${CYAN}📥 Inspire Git Toolkit v${VERSION}${RESET}"
-
-# Dependency check
-if ! command -v curl >/dev/null 2>&1; then
-    echo -e "${RED}❌ curl is required but not installed.${RESET}"
-    exit 1
+if [[ "$SHELL_KIND" == zsh ]]; then
+    BASH_BIN=""
+    for candidate in /opt/homebrew/bin/bash /usr/local/bin/bash; do
+        if [[ -x "$candidate" ]] && "$candidate" -c '(( BASH_VERSINFO[0] >= 4 ))'; then
+            BASH_BIN="$candidate"
+            break
+        fi
+    done
+    if [[ -z "$BASH_BIN" ]]; then
+        BASH_BIN="$(command -v bash || true)"
+    fi
+    if [[ -z "$BASH_BIN" ]] || ! "$BASH_BIN" -c '(( BASH_VERSINFO[0] >= 4 ))'; then
+        echo -e "${YELLOW}This toolkit requires Bash 4 or newer. On macOS, install it with:${RESET}"
+        echo "  brew install bash"
+        echo "Then run this installer again."
+        exit 1
+    fi
 fi
 
 mkdir -p "$(dirname "$DEST")"
-
-if [[ -f "$DEST" ]]; then
-    echo -e "${YELLOW}🔄 Updating existing installation...${RESET}"
-else
-    echo -e "${GREEN}✨ Fresh installation...${RESET}"
-fi
-
 curl -fsSL "$URL" -o "$DEST"
 chmod +x "$DEST"
 
-# Add source safely
-if ! grep -Fxq "$SOURCE_LINE" "$SHELL_RC" 2>/dev/null; then
-    echo "$SOURCE_LINE" >> "$SHELL_RC"
-    echo -e "${GREEN}✅ Added to ${SHELL_RC}${RESET}"
+if [[ "$SHELL_KIND" == zsh ]]; then
+    remove_zsh_block
+    cat >> "$SHELL_RC" <<EOF
+$ZSH_START
+_inspire_git_toolkit() {
+    "$BASH_BIN" -c 'source "$1"; shift; "$@"' _ "$DEST" "\$@"
+}
+gs()  { _inspire_git_toolkit gs "\$@"; }
+gq()  { _inspire_git_toolkit gq "\$@"; }
+gqa() { _inspire_git_toolkit gqa "\$@"; }
+gl()  { _inspire_git_toolkit gl "\$@"; }
+igt() { _inspire_git_toolkit igt "\$@"; }
+$ZSH_END
+EOF
 else
-    echo -e "${YELLOW}⚠️  Already configured in ${SHELL_RC}${RESET}"
+    touch "$SHELL_RC"
+    if ! grep -Fxq "$SOURCE_LINE" "$SHELL_RC"; then
+        printf '\n%s\n' "$SOURCE_LINE" >> "$SHELL_RC"
+    fi
 fi
 
-echo -e "${GREEN}🚀 Installation complete!${RESET}"
-echo ""
-echo -e "Reload shell:"
-echo -e "   ${CYAN}source $SHELL_RC${RESET}"
-echo ""
-echo -e "Try:"
-echo -e "   ${CYAN}gs${RESET}   → pretty status"
-echo -e "   ${CYAN}gqa${RESET}  → smart auto-commit"
-echo -e "   ${CYAN}gq${RESET}   → quick commit"
-echo ""
-echo -e "Manage toolkit:"
-echo -e "   ${CYAN}inspire update${RESET}"
-echo -e "   ${CYAN}inspire uninstall${RESET}"
+echo -e "${GREEN}Installation complete.${RESET}"
+echo "Reload your shell with: source $SHELL_RC"
+echo "Try: gs, gq, gqa -n, gl"
