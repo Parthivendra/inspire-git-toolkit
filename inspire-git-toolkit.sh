@@ -288,7 +288,7 @@ gq() {
 # ================================================================
 #  gc — Stage selected paths and commit locally (no push)
 #
-#  Usage: gc "feat: add login form" [pathspec ...]
+#  Usage: gc [pathspec ...] "feat: add login form"
 # ================================================================
 gc() {
     if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
@@ -296,6 +296,7 @@ gc() {
         echo -e "${BOLD}${BLUE}gc${RESET} — Stage and Commit (Local)"
         echo -e "────────────────────────────────────────"
         echo -e "${BOLD}Usage:${RESET}"
+        echo -e "   gc [path ...] \"<type>: <description>\""
         echo -e "   gc \"<type>: <description>\" [path ...]"
         echo -e ""
         echo -e "${BOLD}Description:${RESET}"
@@ -305,8 +306,8 @@ gc() {
         echo -e ""
         echo -e "${BOLD}Examples:${RESET}"
         echo -e "   ${GREEN}gc \"feat: add login form\"${RESET}"
-        echo -e "   ${GREEN}gc \"fix: handle empty response body\" src/app.sh README.md${RESET}"
-        echo -e "   ${GREEN}gc \"docs: explain setup steps clearly\" .${RESET}"
+        echo -e "   ${GREEN}gc src/app.sh README.md \"fix: handle empty response body\"${RESET}"
+        echo -e "   ${GREEN}gc . \"docs: explain setup steps clearly\"${RESET}"
         echo -e ""
         return 0
     fi
@@ -315,15 +316,27 @@ gc() {
         echo -e "${RED}❌ Not inside a git repository.${RESET}"
         return 1
     fi
-    if [[ -z "${1:-}" ]]; then
+    if [[ $# -eq 0 ]]; then
         echo -e "${YELLOW}⚠️  Commit message required.${RESET}"
-        echo '   Usage: gc "type: meaningful message" [path ...]'
+        echo '   Usage: gc [path ...] "type: meaningful message"'
         return 1
     fi
 
-    local msg="$1" content
-    shift
-    if ! printf '%s\n' "$msg" | grep -qE "^(feat|fix|docs|style|refactor|test|chore|perf|build|ci|revert): "; then
+    local msg="" content arg
+    local -a paths=()
+    # Accept the message first or last; locate it by its conventional prefix.
+    for arg in "$@"; do
+        if [[ "$arg" =~ ^(feat|fix|docs|style|refactor|test|chore|perf|build|ci|revert):\  ]]; then
+            if [[ -n "$msg" ]]; then
+                echo -e "${RED}❌ Provide exactly one commit message.${RESET}"
+                return 1
+            fi
+            msg="$arg"
+        else
+            paths+=("$arg")
+        fi
+    done
+    if [[ -z "$msg" ]]; then
         echo -e "${RED}❌ Invalid commit type.${RESET}"
         echo "   Use one of: feat, fix, docs, style, refactor, test, chore, perf, build, ci, revert"
         echo "   Example:    feat: add login form"
@@ -339,10 +352,10 @@ gc() {
         return 1
     fi
 
-    if [[ $# -eq 0 ]]; then
+    if [[ ${#paths[@]} -eq 0 ]]; then
         git add . || return 1
     else
-        git add -- "$@" || return 1
+        git add -- "${paths[@]}" || return 1
     fi
     git diff --cached --quiet && {
         echo -e "${YELLOW}⚠️  No staged changes to commit.${RESET}"

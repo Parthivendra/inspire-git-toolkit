@@ -91,8 +91,8 @@ igt version     # show installed version
 
 ```bash
 gc "feat: add login form validation"
-gc "fix: handle empty server responses" src/app.sh README.md
-gc "docs: explain installation steps clearly" .
+gc src/app.sh README.md "fix: handle empty server responses"
+gc . "docs: explain installation steps clearly"
 ```
 
 #### ✔ Validation rules
