@@ -12,7 +12,7 @@ gi   →  initialize a repository with a universal .gitignore
 
 ---
 
-## 🚀 One-line install (recommended)
+## 🚀 One-line install (recommended)`
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/parthivendra/inspire-git-toolkit/main/install.sh | bash
@@ -46,12 +46,12 @@ For zsh, do not source the Bash script directly. Install with the one-line insta
 
 ## 🧰 Toolkit Management
 
-### Inspire comes with a built-in CLI:
+### Built-in CLI (`igt`):
 
 ```
-inspire update      # update to latest version
-inspire uninstall   # remove toolkit
-inspire version     # show installed version
+igt update      # update to latest version
+igt uninstall   # remove toolkit
+igt version     # show installed version
 ```
 ---
 
@@ -142,6 +142,15 @@ Tags:
 * Shows last 10 commits
 * Includes branches and tags
 
+> Note: `gs` and `gl` quietly fetch tracking data when an upstream is configured and report whether the branch is ahead, behind, or diverged. Toolkit commands used outside a repository offer to initialize one first.
+
+---
+
+### 🟡 `gi` — Initialize Repository
+
+* Initializes a new Git repository
+* Generates a universal OS/editor `.gitignore`
+
 ---
 
 ## 📦 Example Usage
@@ -160,8 +169,6 @@ gl
 
 * Git
 * Bash 4 or newer
-
-Use `gi` to create a repository and a universal OS/editor `.gitignore`. `gs` and `gl` quietly fetch tracking data when an upstream is configured and report whether the branch is ahead, behind, or diverged. Toolkit commands used outside a repository offer to initialize one first.
 
 > macOS users:
 
@@ -200,7 +207,7 @@ myproject() {
     local target="/path/to/your/project/folder"
 
     if [[ ! -d "$target" ]]; then
-        echo -e "${RED}❌ Directory not found: $target${RESET}"
+        echo -e "\033[0;31m❌ Directory not found: $target\033[0m"
         return 1
     fi
 
@@ -215,7 +222,7 @@ myproject() {
     gs
 
     echo ""
-    echo -e "${GREEN}🚀 Workspace ready. Build something meaningful.${RESET}"
+    echo -e "\033[0;32m🚀 Workspace ready. Build something meaningful.\033[0m"
 }
 ```
 
@@ -276,4 +283,8 @@ Made with intent by
 🔗 [https://github.com/parthivendra](https://github.com/parthivendra)
 
 ---
+
+## 📄 License
+
+See [LICENSE](LICENSE) for details.
 
