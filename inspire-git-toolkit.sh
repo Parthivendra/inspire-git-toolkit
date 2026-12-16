@@ -45,7 +45,7 @@ _inspire_require_repo() {
     local answer
     IFS= read -r answer || answer=""
     case "$answer" in
-        [yY]|[yY][eE][sS]) git init || return 1 ;;
+        [yY]|[yY][eE][sS]) gi || return 1 ;;
         *) echo "No changes made."; return 1 ;;
     esac
 }
