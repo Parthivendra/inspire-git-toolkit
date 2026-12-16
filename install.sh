@@ -81,6 +81,7 @@ _inspire_git_toolkit() {
     "$BASH_BIN" -c 'source "\$1"; shift; "\$@"' _ "$DEST" "\$@"
 }
 gs()  { _inspire_git_toolkit gs "\$@"; }
+gf()  { _inspire_git_toolkit gf "\$@"; }
 gq()  { _inspire_git_toolkit gq "\$@"; }
 gqa() { _inspire_git_toolkit gqa "\$@"; }
 gl()  { _inspire_git_toolkit gl "\$@"; }
@@ -97,4 +98,4 @@ fi
 
 echo -e "${GREEN}Installation complete.${RESET}"
 echo "Reload your shell with: source $SHELL_RC"
-echo "Try: gs, gq, gqa -n, gl"
+echo "Try: gs, gf, gq, gqa -n, gl"

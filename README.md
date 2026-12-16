@@ -3,7 +3,8 @@
 **Beautiful, smart, and safe git shortcuts that make you faster every day.**
 
 ```bash
-gs   →  pretty git status
+gs   →  pretty git status (instant, local-only; use gs -f to fetch)
+gf   →  smart git fetch + sync status & next-step suggestions
 gq   →  quick conventional commit + validation
 gqa  →  smart automated commit (analysis + split modes)
 gl   →  pretty git log
@@ -62,6 +63,15 @@ igt version     # show installed version
 * Clean, colorized output
 * Shows current branch
 * Displays concise working tree status
+* Instant local-only check by default; pass `-f` / `--fetch` to fetch upstream first
+
+---
+
+### 🔄 `gf` — Smart Git Fetch
+
+* Quietly fetches the current branch's upstream (`--no-tags`)
+* Reports whether your branch is up to date, ahead, behind, diverged, or has no upstream
+* Suggests the exact next command (`git pull`, `git push`, `git pull --rebase`, etc.)
 
 ---
 
@@ -142,7 +152,7 @@ Tags:
 * Shows last 10 commits
 * Includes branches and tags
 
-> Note: `gs` and `gl` quietly fetch tracking data when an upstream is configured and report whether the branch is ahead, behind, or diverged. Toolkit commands used outside a repository offer to initialize one first.
+> Note: Use `gf` (or `gs -f`) whenever you want to check remote sync status. Toolkit commands used outside a repository offer to initialize one first.
 
 ---
 

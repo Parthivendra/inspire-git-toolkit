@@ -50,23 +50,70 @@ _inspire_require_repo() {
     esac
 }
 
-# Refresh tracking data quietly and report divergence without changing branches.
-_inspire_warn_sync() {
-    local upstream counts ahead behind branch
-    upstream=$(git rev-parse --abbrev-ref --symbolic-full-name '@{upstream}' 2>/dev/null) || return 0
-    git fetch --quiet 2>/dev/null || {
-        echo -e "${YELLOW}Could not check the remote just now; showing your local status.${RESET}"
+# ================================================================
+#  gf — Smart Git Fetch
+# ================================================================
+gf() {
+    if [[ "$1" == "-h" || "$1" == "--help" ]]; then
+        echo -e ""
+        echo -e "${BOLD}${BLUE}gf${RESET} — Smart Git Fetch"
+        echo -e "────────────────────────────────────────"
+        echo -e "${BOLD}Usage:${RESET}"
+        echo -e "   gf"
+        echo -e ""
+        echo -e "${BOLD}Description:${RESET}"
+        echo -e "   Fetches the current branch's upstream quietly and reports"
+        echo -e "   whether your local branch is up to date, ahead, behind, or diverged,"
+        echo -e "   along with a suggested next command."
+        echo -e ""
+        echo -e "${BOLD}Options:${RESET}"
+        echo -e "   ${CYAN}-h, --help${RESET}   Show this help message and exit."
+        echo -e ""
+        echo -e "${BOLD}Examples:${RESET}"
+        echo -e "   ${GREEN}gf${RESET}            # Fetch upstream and check sync status"
+        echo -e ""
         return 0
-    }
+    fi
+
+    _inspire_require_repo || return 0
+
+    local branch upstream remote remote_branch counts ahead behind
+    branch=$(git branch --show-current 2>/dev/null)
+    upstream=$(git rev-parse --abbrev-ref --symbolic-full-name '@{upstream}' 2>/dev/null)
+
+    if [[ -z "$upstream" ]]; then
+        local target_branch="${branch:-HEAD}"
+        echo -e "${YELLOW}⚠️  No remote tracking branch configured for '${target_branch}'.${RESET}"
+        echo -e "   Suggested: ${CYAN}git push -u origin ${target_branch}${RESET}"
+        return 0
+    fi
+
+    remote="${upstream%%/*}"
+    remote_branch="${upstream#*/}"
+
+    if ! git fetch --quiet --no-tags "$remote" "$remote_branch" 2>/dev/null; then
+        echo -e "${YELLOW}⚠️  Could not reach remote '${remote}'; showing local status only.${RESET}"
+        return 0
+    fi
+
     counts=$(git rev-list --left-right --count "HEAD...$upstream" 2>/dev/null) || return 0
     read -r ahead behind <<< "$counts"
-    branch=${upstream#*/}
-    if (( ahead > 0 && behind > 0 )); then
-        echo -e "${YELLOW}Your local branch has diverged from ${upstream}.${RESET}"
-    elif (( behind > 0 )); then
-        echo -e "${YELLOW}There are $behind new commit(s) on ${upstream}.${RESET}"
-    elif (( ahead > 0 )); then
-        echo -e "${CYAN}Your branch is $ahead commit(s) ahead of ${upstream}.${RESET}"
+
+    if (( ahead == 0 && behind == 0 )); then
+        echo -e "${GREEN}✅ Up to date with ${upstream}.${RESET}"
+    elif (( behind > 0 && ahead == 0 )); then
+        echo -e "${YELLOW}⬇️  Your branch is ${behind} commit(s) behind ${upstream}.${RESET}"
+        echo -e "   Suggested: ${CYAN}git pull${RESET}"
+    elif (( ahead > 0 && behind == 0 )); then
+        echo -e "${CYAN}⬆️  Your branch is ${ahead} commit(s) ahead of ${upstream}.${RESET}"
+        if [[ -n "$(git status --porcelain 2>/dev/null)" ]]; then
+            echo -e "   Suggested: ${CYAN}gq${RESET} or ${CYAN}gqa${RESET} (uncommitted changes), then ${CYAN}git push${RESET}"
+        else
+            echo -e "   Suggested: ${CYAN}git push${RESET}"
+        fi
+    else
+        echo -e "${YELLOW}🔀 Your branch has diverged from ${upstream} (${ahead} ahead, ${behind} behind).${RESET}"
+        echo -e "   Suggested: ${CYAN}git pull --rebase${RESET} (linear history) or ${CYAN}git pull${RESET} (merge)"
     fi
 }
 
@@ -75,31 +122,49 @@ _inspire_warn_sync() {
 #  gs — Pretty Git Status
 # ================================================================
 gs() {
-    if [[ "$1" == "-h" || "$1" == "--help" ]]; then
-        echo -e ""
-        echo -e "${BOLD}${BLUE}gs${RESET} — Pretty Git Status"
-        echo -e "────────────────────────────────────────"
-        echo -e "${BOLD}Usage:${RESET}"
-        echo -e "   gs"
-        echo -e ""
-        echo -e "${BOLD}Description:${RESET}"
-        echo -e "   Displays the current branch and a concise git status."
-        echo -e "   Shows a clean message if the working tree is clean,"
-        echo -e "   otherwise prints a short-format diff summary."
-        echo -e ""
-        echo -e "${BOLD}Options:${RESET}"
-        echo -e "   ${CYAN}-h, --help${RESET}   Show this help message and exit."
-        echo -e ""
-        echo -e "${BOLD}Examples:${RESET}"
-        echo -e "   ${GREEN}gs${RESET}            # Show status of current repo"
-        echo -e ""
-        return 0
-    fi
+    local do_fetch=0
+
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            -h|--help)
+                echo -e ""
+                echo -e "${BOLD}${BLUE}gs${RESET} — Pretty Git Status"
+                echo -e "────────────────────────────────────────"
+                echo -e "${BOLD}Usage:${RESET}"
+                echo -e "   gs [-f|--fetch]"
+                echo -e ""
+                echo -e "${BOLD}Description:${RESET}"
+                echo -e "   Displays the current branch and a concise git status."
+                echo -e "   Runs locally by default for instant output."
+                echo -e ""
+                echo -e "${BOLD}Options:${RESET}"
+                echo -e "   ${CYAN}-f, --fetch${RESET}  Fetch upstream and report sync status before printing status."
+                echo -e "   ${CYAN}-h, --help${RESET}   Show this help message and exit."
+                echo -e ""
+                echo -e "${BOLD}Examples:${RESET}"
+                echo -e "   ${GREEN}gs${RESET}            # Show local status (instant)"
+                echo -e "   ${GREEN}gs -f${RESET}         # Fetch upstream, then show status"
+                echo -e ""
+                return 0
+                ;;
+            -f|--fetch)
+                do_fetch=1
+                shift
+                ;;
+            *)
+                echo -e "${RED}❌ Unknown option: $1${RESET}"
+                echo -e "   Run ${CYAN}gs --help${RESET} for usage."
+                return 1
+                ;;
+        esac
+    done
 
     _inspire_require_repo || return 0
-    _inspire_warn_sync
+    if (( do_fetch == 1 )); then
+        gf
+    fi
 
-    local branch
+    local branch status_out
     branch=$(git branch --show-current 2>/dev/null)
 
     if [[ -z "$branch" ]]; then
@@ -109,10 +174,11 @@ gs() {
     echo -e "${BLUE}📂 Branch:${RESET} ${BOLD}${branch}${RESET}"
     echo "────────────────────────────────────────"
 
-    if [[ -z "$(git status --porcelain)" ]]; then
+    status_out=$(git status -s)
+    if [[ -z "$status_out" ]]; then
         echo -e "${GREEN}✅ Working tree clean.${RESET}"
     else
-        git status -s
+        echo "$status_out"
     fi
 }
 
@@ -890,7 +956,6 @@ gl() {
     fi
 
     _inspire_require_repo || return 0
-    _inspire_warn_sync
     git log --oneline --graph --decorate -10
 }
 
