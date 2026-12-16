@@ -352,16 +352,28 @@ gc() {
         return 1
     fi
 
+    local -a commit_paths=()
     if [[ ${#paths[@]} -eq 0 ]]; then
-        git add . || return 1
+        commit_paths=(.)
     else
-        git add -- "${paths[@]}" || return 1
+        commit_paths=("${paths[@]}")
     fi
-    git diff --cached --quiet && {
-        echo -e "${YELLOW}⚠️  No staged changes to commit.${RESET}"
+
+    if ! git add -- "${commit_paths[@]}"; then
+        echo -e "${RED}❌ Could not stage the requested path(s). Check that each path exists or is tracked.${RESET}"
+        return 1
+    fi
+    if git diff --cached --quiet -- "${commit_paths[@]}"; then
+        if [[ ${#paths[@]} -gt 0 ]]; then
+            echo -e "${YELLOW}⚠️  No changes to commit for the requested path(s). They may already be committed.${RESET}"
+        else
+            echo -e "${YELLOW}⚠️  No changes to commit.${RESET}"
+        fi
         return 0
-    }
-    git commit -m "$msg" || {
+    fi
+
+    # Limit the commit to these pathspecs so unrelated staged files are untouched.
+    git commit -m "$msg" --only -- "${commit_paths[@]}" || {
         echo -e "${RED}❌ Commit failed.${RESET}"
         return 1
     }
