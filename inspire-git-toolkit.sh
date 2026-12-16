@@ -322,7 +322,7 @@ gc() {
         return 1
     fi
 
-    local msg="" content arg
+    local msg="" content arg git_output commit_id
     local -a paths=()
     # Accept the message first or last; locate it by its conventional prefix.
     for arg in "$@"; do
@@ -359,8 +359,15 @@ gc() {
         commit_paths=("${paths[@]}")
     fi
 
-    if ! git add -- "${commit_paths[@]}"; then
-        echo -e "${RED}❌ Could not stage the requested path(s). Check that each path exists or is tracked.${RESET}"
+    if git_output=$(git add -- "${commit_paths[@]}" 2>&1); then
+        :
+    else
+        echo -e "${RED}❌ Couldn't stage those path(s). Check the spelling and try again.${RESET}"
+        if [[ -n "$git_output" ]]; then
+            while IFS= read -r arg; do
+                echo -e "   ${RED}${arg}${RESET}"
+            done <<< "$git_output"
+        fi
         return 1
     fi
     if git diff --cached --quiet -- "${commit_paths[@]}"; then
@@ -373,10 +380,19 @@ gc() {
     fi
 
     # Limit the commit to these pathspecs so unrelated staged files are untouched.
-    git commit -m "$msg" --only -- "${commit_paths[@]}" || {
-        echo -e "${RED}❌ Commit failed.${RESET}"
+    if git_output=$(git commit -m "$msg" --only -- "${commit_paths[@]}" 2>&1); then
+        commit_id=$(git rev-parse --short HEAD 2>/dev/null)
+        echo -e "${GREEN}✅ Commit created${RESET} ${CYAN}${commit_id}${RESET}"
+        echo -e "   ${BOLD}${msg}${RESET}"
+    else
+        echo -e "${RED}❌ Git couldn't create the commit.${RESET}"
+        if [[ -n "$git_output" ]]; then
+            while IFS= read -r arg; do
+                echo -e "   ${RED}${arg}${RESET}"
+            done <<< "$git_output"
+        fi
         return 1
-    }
+    fi
 }
 
 
