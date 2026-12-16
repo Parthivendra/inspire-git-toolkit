@@ -78,7 +78,7 @@ if [[ "$SHELL_KIND" == zsh ]]; then
     cat >> "$SHELL_RC" <<EOF
 $ZSH_START
 _inspire_git_toolkit() {
-    "$BASH_BIN" -c 'source "$1"; shift; "$@"' _ "$DEST" "\$@"
+    "$BASH_BIN" -c 'source "\$1"; shift; "\$@"' _ "$DEST" "\$@"
 }
 gs()  { _inspire_git_toolkit gs "\$@"; }
 gq()  { _inspire_git_toolkit gq "\$@"; }
