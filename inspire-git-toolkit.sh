@@ -7,6 +7,7 @@
 #  Functions:
 #    gs   — Pretty git status
 #    gq   — Manual quick commit (with conventional-commit validation)
+#    gc   — Stage selected paths and commit locally (no push)
 #    gqa  — Smart automated commit (change analysis + split modes)
 #    gl   — Pretty git log (last 10)
 #    gi   — Initialize a repository with a universal .gitignore
@@ -281,6 +282,76 @@ gq() {
     git push -u origin "$branch" || { echo -e "${RED}❌ Push failed.${RESET}"; return 1; }
 
     echo -e "${GREEN}🚀 Pushed to ${BOLD}$branch${RESET}"
+}
+
+
+# ================================================================
+#  gc — Stage selected paths and commit locally (no push)
+#
+#  Usage: gc "feat: add login form" [pathspec ...]
+# ================================================================
+gc() {
+    if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
+        echo -e ""
+        echo -e "${BOLD}${BLUE}gc${RESET} — Stage and Commit (Local)"
+        echo -e "────────────────────────────────────────"
+        echo -e "${BOLD}Usage:${RESET}"
+        echo -e "   gc \"<type>: <description>\" [path ...]"
+        echo -e ""
+        echo -e "${BOLD}Description:${RESET}"
+        echo -e "   Stages the given files or directories and commits locally."
+        echo -e "   If no paths are given, stages all changes with git add ."
+        echo -e "   Unlike gq, gc does not push."
+        echo -e ""
+        echo -e "${BOLD}Examples:${RESET}"
+        echo -e "   ${GREEN}gc \"feat: add login form\"${RESET}"
+        echo -e "   ${GREEN}gc \"fix: handle empty response body\" src/app.sh README.md${RESET}"
+        echo -e "   ${GREEN}gc \"docs: explain setup steps clearly\" .${RESET}"
+        echo -e ""
+        return 0
+    fi
+
+    if ! git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+        echo -e "${RED}❌ Not inside a git repository.${RESET}"
+        return 1
+    fi
+    if [[ -z "${1:-}" ]]; then
+        echo -e "${YELLOW}⚠️  Commit message required.${RESET}"
+        echo '   Usage: gc "type: meaningful message" [path ...]'
+        return 1
+    fi
+
+    local msg="$1" content
+    shift
+    if ! printf '%s\n' "$msg" | grep -qE "^(feat|fix|docs|style|refactor|test|chore|perf|build|ci|revert): "; then
+        echo -e "${RED}❌ Invalid commit type.${RESET}"
+        echo "   Use one of: feat, fix, docs, style, refactor, test, chore, perf, build, ci, revert"
+        echo "   Example:    feat: add login form"
+        return 1
+    fi
+    content=$(printf '%s\n' "$msg" | cut -d':' -f2- | xargs)
+    if [[ ${#content} -lt 10 ]]; then
+        echo -e "${RED}❌ Message too short (min 10 chars after the type prefix).${RESET}"
+        return 1
+    fi
+    if printf '%s\n' "$content" | grep -qiE "^(update|changes|fix|minor|misc|stuff|wip|temp|test|cleanup)$"; then
+        echo -e "${RED}❌ Vague commit message — be specific about what changed.${RESET}"
+        return 1
+    fi
+
+    if [[ $# -eq 0 ]]; then
+        git add . || return 1
+    else
+        git add -- "$@" || return 1
+    fi
+    git diff --cached --quiet && {
+        echo -e "${YELLOW}⚠️  No staged changes to commit.${RESET}"
+        return 0
+    }
+    git commit -m "$msg" || {
+        echo -e "${RED}❌ Commit failed.${RESET}"
+        return 1
+    }
 }
 
 

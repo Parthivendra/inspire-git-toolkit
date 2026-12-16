@@ -6,6 +6,7 @@
 gs   →  pretty git status (instant, local-only; use gs -f to fetch)
 gf   →  smart git fetch + sync status & next-step suggestions
 gq   →  quick conventional commit + validation
+gc   →  stage selected paths and commit locally (no push)
 gqa  →  smart automated commit (analysis + split modes)
 gl   →  pretty git log
 gi   →  initialize a repository with a universal .gitignore
@@ -80,6 +81,19 @@ igt version     # show installed version
 * Stages all changes
 * Enforces **Conventional Commits**
 * Pushes automatically to current branch
+
+### 🟣 `gc` — Stage and Commit (Local)
+
+* Requires a conventional commit message, using the same validation rules as `gq`
+* Accepts optional file or directory pathspecs as `git add` does
+* Stages all changes with `git add .` when no paths are specified
+* Creates a local commit and does not push
+
+```bash
+gc "feat: add login form validation"
+gc "fix: handle empty server responses" src/app.sh README.md
+gc "docs: explain installation steps clearly" .
+```
 
 #### ✔ Validation rules
 
