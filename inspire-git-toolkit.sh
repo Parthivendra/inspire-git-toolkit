@@ -175,7 +175,7 @@ gs() {
     echo -e "${BLUE}📂 Branch:${RESET} ${BOLD}${branch}${RESET}"
     echo "────────────────────────────────────────"
 
-    status_out=$(git status -s)
+    status_out=$(git -c color.status=always status -s)
     if [[ -z "$status_out" ]]; then
         echo -e "${GREEN}✅ Working tree clean.${RESET}"
     else
@@ -277,11 +277,17 @@ gq() {
         return 1
     fi
 
+    local hash_old
+    hash_old=$(git rev-parse --short HEAD 2>/dev/null || echo "none")
+
     git add . &&
     git commit -m "$msg" || { echo -e "${RED}❌ Commit failed.${RESET}"; return 1; }
     git push -u origin "$branch" || { echo -e "${RED}❌ Push failed.${RESET}"; return 1; }
 
+    local hash_new
+    hash_new=$(git rev-parse --short HEAD)
     echo -e "${GREEN}🚀 Pushed to ${BOLD}$branch${RESET}"
+    echo -e "   ${CYAN}↳${RESET} HEAD moved from ${BOLD}$hash_old${RESET} to ${BOLD}$hash_new${RESET}"
 }
 
 
@@ -805,6 +811,9 @@ gqa() {
         echo -e "${CYAN}ℹ️  DRY-RUN MODE — no git writes will occur.${RESET}"
     fi
 
+    local hash_old
+    hash_old=$(git rev-parse --short HEAD 2>/dev/null || echo "none")
+
     # ── Force mode ───────────────────────────────────────────────
     # Placed here so $file_count and op totals are fully available.
     if [[ "$FORCE" -eq 1 ]]; then
@@ -822,8 +831,11 @@ gqa() {
             git add .
             git commit -m "$force_msg" || { echo -e "${RED}❌ Commit failed.${RESET}"; return 1; }
             git push -u origin "$branch" || { echo -e "${RED}❌ Push failed.${RESET}"; return 1; }
+            local hash_new
+            hash_new=$(git rev-parse --short HEAD)
             echo -e "${GREEN}🚀 Force pushed to ${BOLD}$branch${RESET}"
             echo -e "   ${CYAN}↳${RESET} $force_msg"
+            echo -e "   ${CYAN}↳${RESET} HEAD moved from ${BOLD}$hash_old${RESET} to ${BOLD}$hash_new${RESET}"
         fi
         return 0
     fi
@@ -1036,7 +1048,10 @@ gqa() {
         echo -e "${RED}❌ Push failed. Run manually: git push -u origin $branch${RESET}"
         return 1
     }
+    local hash_new
+    hash_new=$(git rev-parse --short HEAD)
     echo -e "\n${GREEN}🚀 Pushed ${#commit_messages[@]} commit(s) to ${BOLD}$branch${RESET}"
+    echo -e "   ${CYAN}↳${RESET} HEAD moved from ${BOLD}$hash_old${RESET} to ${BOLD}$hash_new${RESET}"
     for msg in "${commit_messages[@]}"; do
         echo -e "   ${CYAN}✔${RESET}  $msg"
     done
@@ -1144,7 +1159,7 @@ igt() {
             ;;
 
         version)
-            echo "Inspire Git Toolkit v2.2.0"
+            echo "Inspire Git Toolkit v2.2.1"
             ;;
 
         init|gi)
