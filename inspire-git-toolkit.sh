@@ -23,7 +23,7 @@ _INSPIRE_TOOLKIT_LOADED=1
 
 # ── Bash version guard ──
 if [[ "${BASH_VERSINFO[0]}" -lt 4 ]]; then
-    echo -e "${YELLOW}Warning: Bash 4+ required (you have ${BASH_VERSION}).${RESET}"
+    echo -e "${YELLOW}⚠️  Warning: Bash 4+ required (you have ${BASH_VERSION}).${RESET}"
     echo "             macOS users: brew install bash"
     return 1
 fi
@@ -41,7 +41,7 @@ RESET='\033[0m'
 # Offer initialization once a toolkit command is used outside a repository.
 _inspire_require_repo() {
     git rev-parse --is-inside-work-tree >/dev/null 2>&1 && return 0
-    echo -e "${YELLOW}This directory is not a Git repository.${RESET}"
+    echo -e "${YELLOW}⚠️  This directory is not a Git repository.${RESET}"
     printf 'Would you like to create one here? [y/N] '
     local answer
     IFS= read -r answer || answer=""
@@ -946,7 +946,7 @@ gqa() {
             echo ""
             read -rp "  Enter choice (1/2): " choice
             while [[ "$choice" != "1" && "$choice" != "2" ]]; do
-                echo -e "${YELLOW}Invalid choice. Please type 1 or 2.${RESET}"
+                echo -e "${YELLOW}⚠️  Invalid choice. Please type 1 or 2.${RESET}"
                 read -rp "  Enter choice (1/2): " choice
             done
 
@@ -985,7 +985,7 @@ gqa() {
             echo ""
             read -rp "  Enter choice (1/2): " choice
             while [[ "$choice" != "1" && "$choice" != "2" ]]; do
-                echo -e "${YELLOW}Invalid choice. Please type 1 or 2.${RESET}"
+                echo -e "${YELLOW}⚠️  Invalid choice. Please type 1 or 2.${RESET}"
                 read -rp "  Enter choice (1/2): " choice
             done
 
@@ -1094,12 +1094,12 @@ gi() {
         return 0
     fi
     if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-        echo -e "${YELLOW}This directory is already inside a Git repository.${RESET}"
+        echo -e "${YELLOW}⚠️  This directory is already inside a Git repository.${RESET}"
         return 0
     fi
     git init || return 1
     if [[ -e .gitignore ]]; then
-        echo -e "${YELLOW}Keeping existing .gitignore; no file was overwritten.${RESET}"
+        echo -e "${YELLOW}ℹ️  Keeping existing .gitignore; no file was overwritten.${RESET}"
     else
         cat > .gitignore <<'GITIGNORE'
 # macOS
@@ -1142,7 +1142,7 @@ $RECYCLE.BIN/
 *.temp
 *.cache
 GITIGNORE
-        echo -e "${GREEN}Created a universal .gitignore.${RESET}"
+        echo -e "${GREEN}✅ Created a universal .gitignore.${RESET}"
     fi
 }
 
