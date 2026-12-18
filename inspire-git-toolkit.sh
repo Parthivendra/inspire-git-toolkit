@@ -409,7 +409,7 @@ gc() {
         if [[ ${#paths[@]} -gt 0 ]]; then
             echo -e "${YELLOW}⚠️  No changes to commit for the requested path(s). They may already be committed.${RESET}"
         else
-            echo -e "${YELLOW}⚠️  No changes to commit.${RESET}"
+            echo -e "${YELLOW}⚠️  Nothing to commit — working tree clean.${RESET}"
         fi
         _inspire_check_ahead_notice
         return 0
