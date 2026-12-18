@@ -281,6 +281,9 @@ gq() {
     local hash_old
     hash_old=$(git rev-parse --short HEAD 2>/dev/null || echo "none")
 
+    echo -e "${GREEN}✅ Quick commit — staging and pushing to ${BOLD}$branch${RESET}."
+    echo -e "   ${CYAN}↳${RESET} $msg"
+
     git add . &&
     git commit -m "$msg" || { echo -e "${RED}❌ Commit failed.${RESET}"; return 1; }
     git push -u origin "$branch" || { echo -e "${RED}❌ Push failed.${RESET}"; return 1; }
