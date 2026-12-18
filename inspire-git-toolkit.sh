@@ -356,8 +356,12 @@ gc() {
         echo -e "${BOLD}${BLUE}gc${RESET} — Stage and Commit (Local)"
         echo -e "────────────────────────────────────────"
         echo -e "${BOLD}Usage:${RESET}"
-        echo -e "   gc [path ...] \"<type>: <description>\""
-        echo -e "   gc \"<type>: <description>\" [path ...]"
+        echo -e "   gc [options] [path ...] \"<type>: <description>\""
+        echo -e "   gc [options] \"<type>: <description>\" [path ...]"
+        echo -e ""
+        echo -e "${BOLD}Options:${RESET}"
+        echo -e "   ${CYAN}-f, --force${RESET}  Commit with a default message (\"chore: forced commit\") if none is given."
+        echo -e "   ${CYAN}-h, --help${RESET}   Show this help message and exit."
         echo -e ""
         echo -e "${BOLD}Description:${RESET}"
         echo -e "   Stages the given files or directories and commits locally."
@@ -376,17 +380,14 @@ gc() {
         echo -e "${RED}❌ Not inside a git repository.${RESET}"
         return 1
     fi
-    if [[ $# -eq 0 ]]; then
-        echo -e "${YELLOW}⚠️  Commit message required.${RESET}"
-        echo '   Usage: gc [path ...] "type: meaningful message"'
-        return 1
-    fi
-
     local msg="" content arg git_output commit_id
+    local force=false
     local -a paths=()
     # Accept the message first or last; locate it by its conventional prefix.
     for arg in "$@"; do
-        if [[ "$arg" =~ ^(feat|fix|docs|style|refactor|test|chore|perf|build|ci|revert):\  ]]; then
+        if [[ "$arg" == "-f" || "$arg" == "--force" ]]; then
+            force=true
+        elif [[ "$arg" =~ ^(feat|fix|docs|style|refactor|test|chore|perf|build|ci|revert):\  ]]; then
             if [[ -n "$msg" ]]; then
                 echo -e "${RED}❌ Provide exactly one commit message.${RESET}"
                 return 1
@@ -396,27 +397,49 @@ gc() {
             paths+=("$arg")
         fi
     done
-    if [[ -z "$msg" ]]; then
-        echo -e "${RED}❌ Invalid commit type.${RESET}"
-        echo "   Use one of: feat, fix, docs, style, refactor, test, chore, perf, build, ci, revert"
-        echo "   Example:    feat: add login form"
-        return 1
-    fi
-    content=$(printf '%s\n' "$msg" | cut -d':' -f2- | xargs)
-    if [[ ${#content} -lt 10 ]]; then
-        echo -e "${RED}❌ Message too short (min 10 chars after the type prefix).${RESET}"
-        return 1
-    fi
-    if printf '%s\n' "$content" | grep -qiE "^(update|changes|fix|minor|misc|stuff|wip|temp|test|cleanup)$"; then
-        echo -e "${RED}❌ Vague commit message — be specific about what changed.${RESET}"
-        return 1
-    fi
 
     local -a commit_paths=()
     if [[ ${#paths[@]} -eq 0 ]]; then
         commit_paths=(.)
     else
         commit_paths=("${paths[@]}")
+    fi
+
+    if [[ -z "$(git status --porcelain -- "${commit_paths[@]}" 2>/dev/null)" ]]; then
+        if [[ ${#paths[@]} -gt 0 ]]; then
+            echo -e "${YELLOW}⚠️  No changes to commit for the requested path(s). They may already be committed.${RESET}"
+        else
+            echo -e "${YELLOW}⚠️  No changes to commit.${RESET}"
+        fi
+        _inspire_check_ahead_notice
+        return 0
+    fi
+
+    if [[ -z "$msg" ]]; then
+        if [[ "$force" == true ]]; then
+            msg="chore: forced commit"
+        elif [[ $# -eq 0 ]]; then
+            echo -e "${YELLOW}⚠️  Commit message required.${RESET}"
+            echo '   Usage: gc [path ...] "type: meaningful message"'
+            return 1
+        else
+            echo -e "${RED}❌ Invalid commit type.${RESET}"
+            echo "   Use one of: feat, fix, docs, style, refactor, test, chore, perf, build, ci, revert"
+            echo "   Example:    feat: add login form"
+            return 1
+        fi
+    fi
+
+    if [[ "$force" != true ]]; then
+        content=$(printf '%s\n' "$msg" | cut -d':' -f2- | xargs)
+        if [[ ${#content} -lt 10 ]]; then
+            echo -e "${RED}❌ Message too short (min 10 chars after the type prefix).${RESET}"
+            return 1
+        fi
+        if printf '%s\n' "$content" | grep -qiE "^(update|changes|fix|minor|misc|stuff|wip|temp|test|cleanup)$"; then
+            echo -e "${RED}❌ Vague commit message — be specific about what changed.${RESET}"
+            return 1
+        fi
     fi
 
     if git_output=$(git add -- "${commit_paths[@]}" 2>&1); then
@@ -430,15 +453,7 @@ gc() {
         fi
         return 1
     fi
-    if git diff --cached --quiet -- "${commit_paths[@]}"; then
-        if [[ ${#paths[@]} -gt 0 ]]; then
-            echo -e "${YELLOW}⚠️  No changes to commit for the requested path(s). They may already be committed.${RESET}"
-        else
-            echo -e "${YELLOW}⚠️  No changes to commit.${RESET}"
-        fi
-        _inspire_check_ahead_notice
-        return 0
-    fi
+    
 
     # Limit the commit to these pathspecs so unrelated staged files are untouched.
     if git_output=$(git commit -m "$msg" --only -- "${commit_paths[@]}" 2>&1); then
