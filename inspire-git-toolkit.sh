@@ -236,6 +236,7 @@ gq() {
 
     if [[ -z "$(git status --porcelain)" ]]; then
         echo -e "${YELLOW}⚠️  Nothing to commit — working tree clean.${RESET}"
+        _inspire_check_ahead_notice
         return 0
     fi
 
@@ -288,6 +289,59 @@ gq() {
     hash_new=$(git rev-parse --short HEAD)
     echo -e "${GREEN}🚀 Pushed to ${BOLD}$branch${RESET}"
     echo -e "   ${CYAN}↳${RESET} HEAD moved from ${BOLD}$hash_old${RESET} to ${BOLD}$hash_new${RESET}"
+}
+
+
+# ================================================================
+#  _inspire_check_ahead_notice — Hint to run gp if commits are ahead
+# ================================================================
+_inspire_check_ahead_notice() {
+    local ahead
+    ahead=$(git rev-list --count @{u}..HEAD 2>/dev/null || echo 0)
+    if [[ "$ahead" -gt 0 ]]; then
+        echo -e "${CYAN}⬆️  You have ${ahead} unpushed commit(s) ready to push.${RESET}"
+        echo -e "   Run ${CYAN}gp${RESET} to push them."
+    fi
+}
+
+
+# ================================================================
+#  gp — Pretty Git Push
+# ================================================================
+gp() {
+    if [[ "$1" == "-h" || "$1" == "--help" ]]; then
+        echo -e ""
+        echo -e "${BOLD}${BLUE}gp${RESET} — Pretty Git Push"
+        echo -e "────────────────────────────────────────"
+        echo -e "${BOLD}Usage:${RESET}"
+        echo -e "   gp"
+        echo -e ""
+        echo -e "${BOLD}Description:${RESET}"
+        echo -e "   Pushes the current branch to origin with a clean status message."
+        echo -e ""
+        echo -e "${BOLD}Options:${RESET}"
+        echo -e "   ${CYAN}-h, --help${RESET}   Show this help message and exit."
+        echo -e ""
+        return 0
+    fi
+
+    _inspire_require_repo || return 0
+
+    local branch
+    branch=$(git branch --show-current 2>/dev/null)
+    if [[ -z "$branch" ]]; then
+        echo -e "${YELLOW}⚠️  Detached HEAD — cannot push.${RESET}"
+        return 1
+    fi
+
+    if ! git remote get-url origin > /dev/null 2>&1; then
+        echo -e "${YELLOW}⚠️  No remote 'origin' found — cannot push.${RESET}"
+        echo -e "   Add one with: ${CYAN}git remote add origin <url>${RESET}"
+        return 1
+    fi
+
+    git push -u origin "$branch" || { echo -e "${RED}❌ Push failed.${RESET}"; return 1; }
+    echo -e "${GREEN}🚀 Pushed to ${BOLD}$branch${RESET}"
 }
 
 
@@ -382,6 +436,7 @@ gc() {
         else
             echo -e "${YELLOW}⚠️  No changes to commit.${RESET}"
         fi
+        _inspire_check_ahead_notice
         return 0
     fi
 
@@ -1007,6 +1062,7 @@ gqa() {
     local file_count=${#all_files[@]}
     if (( file_count == 0 )); then
         echo -e "${YELLOW}⚠️  Nothing to commit — working tree clean.${RESET}"
+        _inspire_check_ahead_notice
         return 0
     fi
 
