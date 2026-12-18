@@ -407,19 +407,460 @@ gc() {
 #
 #  Fire-and-forget by default. Narrates every action in color.
 #  Only asks for input when a split decision genuinely matters.
-#  Never asks for commit message confirmation — no _prompt_message.
+#  Never asks for commit message confirmation.
 #
 #  Usage:
-#    gqa              → smart mode (auto or interactive based on complexity)
-#    gqa -f           → force mode (bypasses ALL safety checks, pushes instantly)
+#    gqa                → smart mode (auto or interactive based on complexity)
+#    gqa -f             → force mode (bypasses ALL safety checks, pushes instantly)
 #    gqa [-n|--dry-run] → dry-run mode (shows what would happen, no git writes)
-#    gqa [-h|--help]  → show this help message
+#    gqa [-h|--help]    → show this help message
+#
+#  Requires: bash 4+, plus _inspire_require_repo and the color variables
+#  (RED GREEN YELLOW BLUE CYAN BOLD RESET) from the rest of the toolkit.
+#
+#  Design note: the private _gqa_* helpers below share state with gqa()
+#  through bash's dynamic scoping (status_of, root, DRY_RUN, ...). They are
+#  only meant to be called from gqa().
+# ================================================================
+
+
+# ── git wrapper: always operate from the repo root ───────────────
+# `git status --porcelain` reports paths relative to the repo ROOT, but
+# plain `git add` resolves them relative to the CURRENT directory. Running
+# everything through -C "$root" makes gqa behave the same from any subfolder.
+_gqa_git() { git -C "$root" "$@"; }
+
+_gqa_note() { printf '   %b↳%b %s\n' "$CYAN" "$RESET" "$1"; }
+_gqa_dry()  { printf '   %b[dry-run]%b %s\n' "$CYAN" "$RESET" "$1"; }
+
+
+# ── File category ────────────────────────────────────────────────
+# Sets REPLY to: ci | test | build | docs | config | generated | asset | source
+# Order matters: the first matching rule wins (e.g. requirements.txt is
+# "build", not "docs", even though it ends in .txt).
+_gqa_file_category() {
+    local p="${1,,}" base
+    base="${p##*/}"
+
+    case "$p" in
+        .github/workflows/*|.circleci/*|.gitlab-ci.yml|*/.gitlab-ci.yml)
+            REPLY="ci"; return ;;
+    esac
+    case "$base" in
+        jenkinsfile|.travis.yml|azure-pipelines.yml|bitbucket-pipelines.yml)
+            REPLY="ci"; return ;;
+    esac
+
+    case "$p" in
+        test/*|tests/*|*/test/*|*/tests/*|__tests__/*|*/__tests__/*|spec/*|*/spec/*|*/__mocks__/*)
+            REPLY="test"; return ;;
+    esac
+    case "$base" in
+        test_*|*_test.*|*.test.*|*.spec.*|*_spec.*|conftest.py)
+            REPLY="test"; return ;;
+    esac
+
+    case "$base" in
+        dockerfile*|*.dockerfile|docker-compose*.yml|docker-compose*.yaml|.dockerignore) REPLY="build"; return ;;
+        makefile|cmakelists.txt|setup.py|setup.cfg|pyproject.toml|environment.yml)        REPLY="build"; return ;;
+        requirements*.txt|pipfile|pipfile.lock|poetry.lock)                               REPLY="build"; return ;;
+        package.json|package-lock.json|yarn.lock|pnpm-lock.yaml|tsconfig*.json)           REPLY="build"; return ;;
+        cargo.toml|cargo.lock|go.mod|go.sum|pom.xml|build.gradle|build.gradle.kts)        REPLY="build"; return ;;
+        gemfile|gemfile.lock|composer.json|composer.lock|*.csproj|*.lock)                 REPLY="build"; return ;;
+        webpack.config.*|vite.config.*|rollup.config.*|babel.config.*|.babelrc)           REPLY="build"; return ;;
+    esac
+
+    case "$p" in
+        docs/*|doc/*|*/docs/*|*/doc/*) REPLY="docs"; return ;;
+    esac
+    case "$base" in
+        *.md|*.markdown|*.rst|*.adoc|*.txt|*.pdf|*.doc|*.docx|*.ppt|*.pptx|*.odt|*.epub) REPLY="docs"; return ;;
+        license|license.*|copying|authors|changelog*|readme*)                           REPLY="docs"; return ;;
+    esac
+
+    case "$p" in
+        .vscode/*|*/.vscode/*|.idea/*|*/.idea/*) REPLY="config"; return ;;
+        __pycache__/*|*/__pycache__/*)           REPLY="generated"; return ;;
+    esac
+    case "$base" in
+        .gitignore|.gitattributes|.editorconfig|.env*|.prettierrc*|.eslintrc*) REPLY="config"; return ;;
+        *.cfg|*.ini|*.toml|*.json|*.yaml|*.yml|*.conf)                         REPLY="config"; return ;;
+        *.pyc|.ds_store|*.log)                                                 REPLY="generated"; return ;;
+        *.png|*.jpg|*.jpeg|*.gif|*.svg|*.ico|*.webp|*.bmp|*.mp3|*.mp4|*.mov|*.wav) REPLY="asset"; return ;;
+        *.woff|*.woff2|*.ttf|*.otf|*.csv|*.xls|*.xlsx|*.zip|*.tar|*.gz|*.parquet|*.pkl|*.h5) REPLY="asset"; return ;;
+    esac
+
+    REPLY="source"
+}
+
+
+# ── File complexity ──────────────────────────────────────────────
+# Sets REPLY to: low | medium | high
+#   low    → docs, assets, generated files, shell scripts, dotfiles
+#   medium → structured config, build manifests, CI pipelines
+#   high   → source code and tests (needs an accurate commit message)
+# $1 = path, $2 = category (from _gqa_file_category)
+_gqa_file_complexity() {
+    local base="${1##*/}"
+    base="${base,,}"
+    case "$base" in
+        *.md|*.markdown|*.rst|*.adoc|*.txt|*.sh|*.bash|*.lock|*.sum|*.pyc) REPLY="low";    return ;;
+        .gitignore|.gitattributes|.editorconfig|.env*|*.cfg|*.ini)         REPLY="low";    return ;;
+        *.json|*.yaml|*.yml|*.toml)                                        REPLY="medium"; return ;;
+    esac
+    case "$2" in
+        docs|asset|generated) REPLY="low" ;;
+        ci|build|config)      REPLY="medium" ;;
+        *)                    REPLY="high" ;;
+    esac
+}
+
+
+# Sets REPLY to the lowercase extension of the FILE NAME ("" if none).
+# Works on the basename so "dir.v2/Makefile" and ".gitignore" are handled.
+_gqa_ext_of() {
+    local base="${1##*/}"
+    REPLY=""
+    [[ "$base" == *.* ]] || return 0
+    [[ "$base" == .* && "${base#.}" != *.* ]] && return 0
+    REPLY="${base##*.}"
+    REPLY="${REPLY,,}"
+}
+
+
+# Sets REPLY to e.g. "added + modified" for a newline-delimited path list.
+_gqa_summarize_ops() {
+    local a=0 m=0 d=0 r=0 f
+    while IFS= read -r f; do
+        [[ -z "$f" ]] && continue
+        case "${status_of[$f]:-M}" in
+            A) (( ++a )) ;; M) (( ++m )) ;; D) (( ++d )) ;; R) (( ++r )) ;;
+        esac
+    done <<< "$1"
+    REPLY=""
+    (( a > 0 )) && REPLY="added"
+    (( m > 0 )) && REPLY="${REPLY:+$REPLY + }modified"
+    (( d > 0 )) && REPLY="${REPLY:+$REPLY + }removed"
+    (( r > 0 )) && REPLY="${REPLY:+$REPLY + }renamed"
+    return 0
+}
+
+
+# ── Conventional-commit type inference ───────────────────────────
+# Sets REPLY to: feat | fix | refactor | docs | test | ci | build | chore | perf
+#
+# Reads these from the caller (_gqa_build_msg):
+#   cat_n[<category>]   file count per category
+#   src_a/m/d/r         source-code files added/modified/deleted/renamed
+#   adds / dels         lines added / deleted across modified source files
+#   branch              current branch name
+#
+# Rules:
+#   1. Any source file present → the SOURCE changes decide the type:
+#        • branch named feat/… fix/… docs/… etc.   → that type
+#        • only new files                          → feat
+#        • only deleted files                      → chore
+#        • only renames                            → refactor
+#        • new files + edits                       → feat
+#        • edits only, judged by changed lines:
+#            ≥70% deletions                        → refactor
+#            ≥75% additions and ≥10 lines added    → feat
+#            otherwise                             → fix
+#   2. No source files → the dominant non-source category decides:
+#        docs→docs  test→test  ci→ci  build→build  (config/asset/generated)→chore
+#      Ties go to build > ci > test > docs > config > asset > generated.
+_gqa_infer_type() {
+    local b="${branch,,}" hint="" c n best="" best_n=0
+
+    if (( ${cat_n[source]:-0} > 0 )); then
+        if [[ "$b" == */* ]]; then
+            case "${b%%/*}" in
+                feat|feature)      hint="feat" ;;
+                fix|bugfix|hotfix) hint="fix" ;;
+                docs|doc)          hint="docs" ;;
+                refactor)          hint="refactor" ;;
+                perf)              hint="perf" ;;
+                test|tests)        hint="test" ;;
+                chore)             hint="chore" ;;
+            esac
+        fi
+
+        if   [[ -n "$hint" ]]; then
+            REPLY="$hint"
+        elif (( src_a > 0 && src_m == 0 && src_d == 0 && src_r == 0 )); then
+            REPLY="feat"
+        elif (( src_d > 0 && src_a == 0 && src_m == 0 && src_r == 0 )); then
+            REPLY="chore"
+        elif (( src_r > 0 && src_a == 0 && src_m == 0 && src_d == 0 )); then
+            REPLY="refactor"
+        elif (( src_a > 0 )); then
+            REPLY="feat"
+        else
+            local total=$(( adds + dels ))
+            if   (( total == 0 )); then                                   REPLY="chore"
+            elif (( dels * 100 >= total * 70 )); then                     REPLY="refactor"
+            elif (( adds * 100 >= total * 75 && adds >= 10 )); then       REPLY="feat"
+            else                                                          REPLY="fix"
+            fi
+        fi
+        return 0
+    fi
+
+    for c in build ci test docs config asset generated; do
+        n="${cat_n[$c]:-0}"
+        if (( n > best_n )); then best="$c"; best_n="$n"; fi
+    done
+    case "$best" in
+        build|ci|test|docs) REPLY="$best" ;;
+        *)                  REPLY="chore" ;;
+    esac
+}
+
+
+# ── Commit subject builder ───────────────────────────────────────
+# Prints:  <type>: <verb> <what> [in/to/from <module>/] [(hints)] <tag>
+#
+# Args: $1 module ("" for none/root/multi-module)
+#       $2 tag    ([gqa] | [split:gqa] | [force:gqa])
+#       $3 newline-delimited list of paths in this commit
+#
+# The "what" adapts to the size of the change:
+#   1 file   → its path          docs: update newfile.md [gqa]
+#   2-3 files→ their names       test: add test_a.py, test_b.py in tests/ [gqa]
+#   4+ files → count + types     docs: add 15 pdf/pptx files to Deep Learning/ (U3-4 CNN, U5 GANS) [gqa]
+# Subjects are kept to ~72 chars where possible.
+_gqa_build_msg() {
+    local module="$1" tag="${2:-[gqa]}" filelist="$3"
+    local -a files=()
+    local -A cat_n=() base_seen=() seen_exts=() seen_dirs=()
+    local added=0 modified=0 deleted=0 renamed=0
+    local src_a=0 src_m=0 src_d=0 src_r=0 adds=0 dels=0
+    local f sc category
+
+    while IFS= read -r f; do
+        [[ -z "$f" ]] && continue
+        files+=("$f")
+        sc="${status_of[$f]:-M}"
+        case "$sc" in
+            A) (( ++added )) ;;    M) (( ++modified )) ;;
+            D) (( ++deleted )) ;;  R) (( ++renamed )) ;;
+        esac
+
+        _gqa_file_category "$f"
+        category="$REPLY"
+        cat_n["$category"]=$(( ${cat_n[$category]:-0} + 1 ))
+
+        if [[ "$category" == "source" ]]; then
+            case "$sc" in
+                A) (( ++src_a )) ;;
+                D) (( ++src_d )) ;;
+                R) (( ++src_r )) ;;
+                M) (( ++src_m ))
+                   adds=$(( adds + ${num_add[$f]:-0} ))
+                   dels=$(( dels + ${num_del[$f]:-0} )) ;;
+            esac
+        fi
+    done <<< "$filelist"
+
+    local count=$(( added + modified + deleted + renamed ))
+    if (( count == 0 )); then
+        echo "chore: update files ${tag}"
+        return 0
+    fi
+
+    # Verb: driven by the dominant operation
+    local verb prep
+    if   (( added    > 0 && modified + deleted + renamed == 0 )); then verb="add";        prep="to"
+    elif (( deleted  > 0 && added + modified + renamed   == 0 )); then verb="remove";     prep="from"
+    elif (( modified > 0 && added + deleted + renamed    == 0 )); then verb="update";     prep="in"
+    elif (( renamed  > 0 && added + modified + deleted   == 0 )); then verb="rename";     prep="in"
+    elif (( deleted == 0 && renamed == 0 ));                       then verb="update";     prep="in"   # adds + edits
+    else                                                                verb="reorganize"; prep="in"
+    fi
+
+    _gqa_infer_type
+    local ctype="$REPLY"
+
+    local prefix="${ctype}: ${verb} " suffix=" ${tag}"
+    local path_part="" msg="" obj="" max=72
+    [[ -n "$module" ]] && path_part=" ${prep} ${module}/"
+
+    if (( count == 1 )); then
+        f="${files[0]}"
+        if [[ "${status_of[$f]:-}" == "R" && -n "${rename_old[$f]:-}" ]]; then
+            obj="${rename_old[$f]} -> ${f}"
+        else
+            obj="$f"
+        fi
+        msg="${prefix}${obj}${suffix}"
+        if (( ${#msg} > max )); then
+            # Path too long: fall back to the file name plus its folder
+            if [[ "${status_of[$f]:-}" == "R" && -n "${rename_old[$f]:-}" ]]; then
+                obj="${rename_old[$f]##*/} -> ${f##*/}"
+            else
+                obj="${f##*/}"
+            fi
+            msg="${prefix}${obj}${path_part}${suffix}"
+        fi
+
+    elif (( count <= 3 )); then
+        local dup=0 names="" b
+        for f in "${files[@]}"; do
+            b="${f##*/}"
+            [[ -n "${base_seen[$b]+x}" ]] && dup=1
+            base_seen["$b"]=1
+        done
+        for f in "${files[@]}"; do
+            if (( dup )); then b="$f"; else b="${f##*/}"; fi
+            names="${names:+$names, }$b"
+        done
+        (( dup )) && path_part=""
+        msg="${prefix}${names}${path_part}${suffix}"
+        (( ${#msg} > max )) && msg=""
+    fi
+
+    if [[ -z "$msg" ]]; then
+        # Count form: "<n> <ext/ext> files" + folder + sub-folder hints
+        local ext ext_list="" ext_count=0
+        for f in "${files[@]}"; do
+            _gqa_ext_of "$f"
+            ext="$REPLY"
+            [[ -z "$ext" ]] && continue
+            [[ -n "${seen_exts[$ext]+x}" ]] && continue
+            seen_exts["$ext"]=1
+            (( ++ext_count ))
+            if   (( ext_count == 1 )); then ext_list="$ext"
+            elif (( ext_count == 2 )); then ext_list="$ext_list/$ext"
+            fi
+        done
+        (( ext_count > 2 )) && ext_list=""     # too mixed to name honestly
+
+        local dir_hints="" dir_count=0 rel subdir hint
+        for f in "${files[@]}"; do
+            if [[ -n "$module" ]]; then
+                rel="${f#"$module"/}"
+                subdir="${rel%%/*}"
+                [[ "$subdir" == "$rel" ]] && continue      # file sits directly in the module
+            else
+                subdir="${f%%/*}"
+                [[ "$subdir" == "$f" ]] && continue        # root-level file
+            fi
+            [[ -n "${seen_dirs[$subdir]+x}" ]] && continue
+            seen_dirs["$subdir"]=1
+            (( ++dir_count ))
+            hint="${subdir:0:15}"
+            if   (( dir_count == 1 )); then dir_hints="$hint"
+            elif (( dir_count == 2 )); then dir_hints="$dir_hints, $hint"
+            fi
+        done
+        (( dir_count > 2 )) && dir_hints="$dir_hints, +$(( dir_count - 2 ))"
+
+        local hint_part=""
+        [[ -n "$dir_hints" ]] && hint_part=" ($dir_hints)"
+        msg="${prefix}${count} ${ext_list:+$ext_list }files${path_part}${hint_part}${suffix}"
+    fi
+
+    echo "$msg"
+}
+
+
+# ── Staging / committing ─────────────────────────────────────────
+# Stages exactly the listed paths (and, for renames, the old path too, so
+# the deletion half of the rename lands in the same commit).
+# --literal-pathspecs: names like "a[1].txt" or "*.md" are taken literally.
+_gqa_stage_files() {
+    local f old
+    while IFS= read -r f; do
+        [[ -z "$f" ]] && continue
+        if (( DRY_RUN )); then
+            _gqa_dry "would stage: $f"
+            continue
+        fi
+        old="${rename_old[$f]:-}"
+        if ! git -C "$root" --literal-pathspecs add -A -- "$f" ${old:+"$old"}; then
+            printf '%b⚠️  Could not stage: %s (skipped)%b\n' "$YELLOW" "$f" "$RESET"
+        fi
+    done <<< "$1"
+}
+
+_gqa_do_commit() {
+    local msg="$1"
+    if (( DRY_RUN )); then
+        _gqa_dry "would commit: $msg"
+        commit_messages+=("$msg")
+        return 0
+    fi
+    if _gqa_git diff --cached --quiet; then
+        echo -e "${YELLOW}⚠️  Nothing staged for this commit — skipping.${RESET}"
+        return 0
+    fi
+    _gqa_git commit -m "$msg" || {
+        echo -e "${RED}❌ Commit failed (a hook rejected it, or user.name / user.email is not set).${RESET}"
+        return 1
+    }
+    commit_messages+=("$msg")
+}
+
+# One commit containing every change. $1 = module label ("" for none)
+_gqa_commit_all() {
+    local module="$1" filelist msg
+    printf -v filelist '%s\n' "${all_files[@]}"
+    msg=$(_gqa_build_msg "$module" "[gqa]" "$filelist")
+    _gqa_note "$msg"
+    if (( DRY_RUN )); then
+        _gqa_dry "would stage all changes"
+    else
+        _gqa_git add -A || { echo -e "${RED}❌ Could not stage changes.${RESET}"; return 1; }
+    fi
+    _gqa_do_commit "$msg"
+}
+
+# Menu prompt. Sets REPLY to 1 or 2; returns 1 on q / EOF.
+_gqa_ask_choice() {
+    local ans
+    while true; do
+        read -rp "  Enter choice (1/2/q): " ans || { echo ""; return 1; }
+        case "$ans" in
+            1|2)   REPLY="$ans"; return 0 ;;
+            q|Q)   return 1 ;;
+        esac
+        echo -e "${YELLOW}⚠️  Invalid choice. Please type 1, 2 or q.${RESET}"
+    done
+}
+
+_gqa_show_analysis() {
+    local key s
+    local -a keys=()
+    echo ""
+    echo -e "${BLUE}${BOLD}📊 Change analysis — $file_count file(s) on branch ${CYAN}$branch${RESET}"
+    echo ""
+    echo -e "${BOLD}  📂 Module breakdown:${RESET}"
+    mapfile -t keys < <(printf '%s\n' "${!module_counts[@]}" | LC_ALL=C sort)
+    for key in "${keys[@]}"; do
+        _gqa_summarize_ops "${module_files[$key]}"
+        s="$REPLY"
+        printf "     %-24s %s file(s)  ${CYAN}[%s]${RESET}\n" \
+            "$([[ "$key" == "." ]] && echo "(repo root)" || echo "$key")" "${module_counts[$key]}" "$s"
+    done
+    echo ""
+    echo -e "${BOLD}  📄 Category breakdown:${RESET}"
+    mapfile -t keys < <(printf '%s\n' "${!cat_counts[@]}" | LC_ALL=C sort)
+    for key in "${keys[@]}"; do
+        printf "     %-24s %s file(s)\n" "$key" "${cat_counts[$key]}"
+    done
+    echo ""
+    echo -e "${BOLD}  🧮 Overall complexity:${RESET} ${CYAN}${complexity}${RESET}"
+    echo ""
+}
+
+
 # ================================================================
 gqa() {
 
     _inspire_require_repo || return 0
 
     # ── Help check (must come before other flag parsing) ─────────
+    local arg
     for arg in "$@"; do
         if [[ "$arg" == "-h" || "$arg" == "--help" ]]; then
             echo -e ""
@@ -430,13 +871,13 @@ gqa() {
             echo -e ""
             echo -e "${BOLD}Description:${RESET}"
             echo -e "   Analyzes all uncommitted changes, groups them by module and"
-            echo -e "   file type, generates conventional commit messages automatically,"
+            echo -e "   category, generates conventional commit messages automatically,"
             echo -e "   and pushes to the current branch."
             echo -e ""
             echo -e "   In smart mode, gqa decides the commit strategy based on:"
             echo -e "   • Number of changed files"
             echo -e "   • Number of distinct top-level modules (directories)"
-            echo -e "   • File risk level (source code vs config vs docs)"
+            echo -e "   • File complexity (source code vs config vs docs)"
             echo -e ""
             echo -e "${BOLD}Options:${RESET}"
             echo -e "   ${CYAN}-f${RESET}              Force mode — bypasses ALL safety checks and"
@@ -452,17 +893,22 @@ gqa() {
             echo -e "   ${CYAN}-h, --help${RESET}      Show this help message and exit."
             echo -e ""
             echo -e "${BOLD}Decision Engine (priority order):${RESET}"
-            echo -e "   ${GREEN}Auto-commit${RESET}   Single file, all low-risk files, or single module"
-            echo -e "   ${YELLOW}Interactive${RESET}   Multiple modules or file types — choose single"
-            echo -e "                   commit or split by module / file type"
-            echo -e "   ${RED}Hard stop${RESET}     >4 modules, high-risk source files, >8 files —"
+            echo -e "   ${GREEN}Auto-commit${RESET}   Single file, all low-complexity files, or single module"
+            echo -e "   ${YELLOW}Interactive${RESET}   Multiple modules — choose a single commit or split by module"
+            echo -e "   ${RED}Hard stop${RESET}     >4 modules, high-complexity source files, >8 files —"
             echo -e "                   too complex for a single automated message"
             echo -e ""
             echo -e "${BOLD}Commit Message Format:${RESET}"
-            echo -e "   Messages are generated automatically using conventional commits:"
-            echo -e "   ${CYAN}feat${RESET}   — pure additions (new files only)"
-            echo -e "   ${CYAN}fix${RESET}    — pure modifications (existing files updated)"
-            echo -e "   ${CYAN}chore${RESET}  — deletions, renames, or mixed operations"
+            echo -e "   Conventional commits; the type is inferred from what changed:"
+            echo -e "   ${CYAN}docs${RESET}      markdown, text, pdf/office documents, docs/ folders"
+            echo -e "   ${CYAN}test${RESET}      test files and test folders"
+            echo -e "   ${CYAN}ci${RESET}        CI workflows and pipeline files"
+            echo -e "   ${CYAN}build${RESET}     dependency manifests, lockfiles, Dockerfile, Makefile"
+            echo -e "   ${CYAN}feat${RESET}      new source files, or mostly-additive source edits"
+            echo -e "   ${CYAN}fix${RESET}       ordinary edits to source files"
+            echo -e "   ${CYAN}refactor${RESET}  renames, or mostly-deletion source edits"
+            echo -e "   ${CYAN}chore${RESET}     config, assets, generated files, deleted source"
+            echo -e "   A branch named feat/…, fix/…, docs/… etc. overrides the source-code guess."
             echo -e ""
             echo -e "   Tagged with ${CYAN}[gqa]${RESET} (auto) or ${CYAN}[split:gqa]${RESET} (per-module split)."
             echo -e "   Force mode tags with ${CYAN}[force:gqa]${RESET}."
@@ -478,13 +924,19 @@ gqa() {
         fi
     done
 
+    if (( BASH_VERSINFO[0] < 4 )); then
+        echo -e "${RED}❌ gqa needs bash 4 or newer (this is bash ${BASH_VERSION}).${RESET}"
+        return 1
+    fi
+
     # ── Flag parsing ─────────────────────────────────────────────
     local FORCE=0
     local DRY_RUN=0
     while [[ "$1" == -* ]]; do
         case "$1" in
-            -f) FORCE=1 ;;
-            -n|--dry-run) DRY_RUN=1 ;;
+            -f)            FORCE=1 ;;
+            -n|--dry-run)  DRY_RUN=1 ;;
+            -fn|-nf)       FORCE=1; DRY_RUN=1 ;;
             *)
                 echo -e "${RED}❌ Unknown flag: $1${RESET}"
                 echo "   Usage: gqa [-f] [-n|--dry-run] [-h|--help]"
@@ -495,346 +947,137 @@ gqa() {
     done
 
     # ── Guards ───────────────────────────────────────────────────
-    if ! git rev-parse --is-inside-work-tree > /dev/null 2>&1; then
+    local root
+    root=$(git rev-parse --show-toplevel 2>/dev/null) || {
         echo -e "${YELLOW}⚠️  Not inside a git repository.${RESET}"
         return 1
-    fi
-
-    local raw_status
-    raw_status=$(git status --porcelain)
-
-    if [[ -z "$raw_status" ]]; then
-        echo -e "${YELLOW}⚠️  Nothing to commit — working tree clean.${RESET}"
-        return 0
-    fi
+    }
 
     local branch
-    branch=$(git branch --show-current)
+    branch=$(_gqa_git branch --show-current)
     if [[ -z "$branch" ]]; then
         echo -e "${YELLOW}⚠️  Could not determine current branch (detached HEAD?).${RESET}"
         return 1
     fi
 
-    # ── Parse git status into parallel arrays ────────────────────
-    declare -a all_files=()
-    declare -a all_statuses=()
+    # ── Read git status ──────────────────────────────────────────
+    # -z   : NUL-separated, never quoted/escaped → spaces & unicode are safe
+    # -uall: list every untracked FILE, not just the untracked directory
+    # In -z mode a rename arrives as two entries:  "R  <new>" NUL "<old>" NUL
+    declare -a all_files=() conflicts=()
+    declare -A status_of=() rename_old=() num_add=() num_del=()
 
-    while IFS= read -r line; do
-        local xy="${line:0:2}"
-        local filepath="${line:3}"
-
-        if [[ "$xy" =~ ^R ]]; then
-            filepath="${line##* -> }"
+    local entry xy path old sc
+    while IFS= read -r -d '' entry; do
+        xy="${entry:0:2}"
+        path="${entry:3}"
+        old=""
+        if [[ "$xy" == *[RC]* ]]; then
+            IFS= read -r -d '' old
         fi
 
-        # git wraps paths that contain spaces or special chars in double
-        # quotes. Strip them so `git add -- "$f"` resolves correctly.
-        if [[ "$filepath" == '"'*'"' ]]; then
-            filepath="${filepath:1:${#filepath}-2}"
+        case "$xy" in
+            DD|AU|UD|UA|DU|AA|UU) conflicts+=("$path"); continue ;;
+        esac
+
+        if   [[ "$xy" == "??" ]];    then sc="A"
+        elif [[ "$xy" == *R* ]];     then sc="R"
+        elif [[ "$xy" == *[AC]* ]];  then sc="A"
+        elif [[ "$xy" == *D* ]];     then sc="D"
+        else                              sc="M"
         fi
 
-        local status_code
-        if   [[ "$xy" == "??" ]];    then status_code="A"
-        elif [[ "$xy" =~ [A] ]];     then status_code="A"
-        elif [[ "$xy" =~ [D] ]];     then status_code="D"
-        elif [[ "$xy" =~ [R] ]];     then status_code="R"
-        else                              status_code="M"
+        # Same path reported twice (e.g. staged delete + recreated untracked)
+        if [[ -n "${status_of[$path]+x}" ]]; then
+            status_of["$path"]="M"
+            continue
         fi
 
-        all_files+=("$filepath")
-        all_statuses+=("$status_code")
-    done <<< "$raw_status"
+        all_files+=("$path")
+        status_of["$path"]="$sc"
+        [[ "$sc" == "R" && -n "$old" ]] && rename_old["$path"]="$old"
+    done < <(git -C "$root" -c core.quotepath=off status --porcelain=v1 -z -uall)
 
-    # ── Module grouping ──────────────────────────────────────────
-    declare -A module_files
-    declare -A module_counts
-    declare -A module_added module_modified module_deleted module_renamed
+    if (( ${#conflicts[@]} > 0 )); then
+        echo -e "${RED}❌ Unresolved merge conflicts — resolve them before running gqa:${RESET}"
+        printf '   %s\n' "${conflicts[@]}"
+        return 1
+    fi
 
-    # ── File-type grouping ───────────────────────────────────────
-    declare -A type_files
-    declare -A type_counts
-    declare -A type_added type_modified type_deleted
+    local file_count=${#all_files[@]}
+    if (( file_count == 0 )); then
+        echo -e "${YELLOW}⚠️  Nothing to commit — working tree clean.${RESET}"
+        return 0
+    fi
 
-    # ── Risk-based file classifier ───────────────────────────────
-    # low    → .md .txt .sh — safe to auto-commit without review
-    # medium → .json .yaml  — config that affects behaviour
-    # high   → source code  — needs accurate commit context
-    _file_risk() {
-        case "$1" in
-            *.md|*.txt|*.rst|*.sh|*.bash) echo "low"    ;;
-            *.lock|*.sum|*.pyc)           echo "low"    ;;
-            .gitignore|.env*|*.cfg|*.ini) echo "low"    ;;
-            *.json|*.yaml|*.yml|*.toml)   echo "medium" ;;
-            *)                            echo "high"   ;;
+    # ── Line counts for edited files (drives feat / fix / refactor) ──
+    if _gqa_git rev-parse --verify -q HEAD > /dev/null 2>&1; then
+        local na nd np
+        while IFS=$'\t' read -r -d '' na nd np; do
+            [[ "$na" =~ ^[0-9]+$ && "$nd" =~ ^[0-9]+$ ]] || continue   # skips binary files ("-")
+            num_add["$np"]="$na"
+            num_del["$np"]="$nd"
+        done < <(git -C "$root" -c core.quotepath=off diff HEAD --numstat --no-renames -z 2>/dev/null)
+    fi
+
+    # ── Module / category / complexity grouping ──────────────────
+    declare -A module_files=() module_counts=() cat_counts=()
+    local has_high_complexity=0 all_low_complexity=1
+    local f top category
+
+    for f in "${all_files[@]}"; do
+        # Root-level files all share one "." module (they are NOT one module each)
+        if [[ "$f" == */* ]]; then top="${f%%/*}"; else top="."; fi
+
+        module_files["$top"]+="${f}"$'\n'
+        module_counts["$top"]=$(( ${module_counts[$top]:-0} + 1 ))
+
+        _gqa_file_category "$f"
+        category="$REPLY"
+        cat_counts["$category"]=$(( ${cat_counts[$category]:-0} + 1 ))
+
+        _gqa_file_complexity "$f" "$category"
+        case "$REPLY" in
+            high)   has_high_complexity=1; all_low_complexity=0 ;;
+            medium) all_low_complexity=0 ;;
         esac
-    }
-
-    local file_count=0
-    local has_high_risk=0
-    local all_low_risk=1
-
-    for i in "${!all_files[@]}"; do
-        local file="${all_files[$i]}"
-        local sc="${all_statuses[$i]}"
-        local top
-        top=$(echo "$file" | cut -d'/' -f1)
-
-        # Module buckets
-        module_files["$top"]+="${file}"$'\n'
-        (( module_counts["$top"]++ ))
-        case "$sc" in
-            A) (( module_added["$top"]++    )) ;;
-            M) (( module_modified["$top"]++ )) ;;
-            D) (( module_deleted["$top"]++  )) ;;
-            R) (( module_renamed["$top"]++  )) ;;
-        esac
-
-        # File-type buckets
-        local key
-        case "$file" in
-            *.py)                       key="python"     ;;
-            *.js|*.ts|*.jsx|*.tsx)      key="javascript" ;;
-            *.html)                     key="html"       ;;
-            *.css|*.scss|*.sass)        key="css"        ;;
-            *.c|*.cpp|*.h|*.hpp)        key="cpp"        ;;
-            *.java)                     key="java"       ;;
-            *.md|*.txt|*.rst)           key="docs"       ;;
-            *.json|*.yaml|*.yml|*.toml) key="config"     ;;
-            *.sh|*.bash)                key="shell"      ;;
-            *.lock|*.sum|*.pyc)         key="generated"  ;;
-            *)                          key="other"      ;;
-        esac
-
-        type_files["$key"]+="${file}"$'\n'
-        (( type_counts["$key"]++ ))
-        case "$sc" in
-            A) (( type_added["$key"]++    )) ;;
-            M) (( type_modified["$key"]++ )) ;;
-            D) (( type_deleted["$key"]++  )) ;;
-        esac
-
-        # Risk tally
-        local risk
-        risk=$(_file_risk "$file")
-        (( file_count++ ))
-        if [[ "$risk" == "high" ]]; then
-            has_high_risk=1
-            all_low_risk=0
-        elif [[ "$risk" == "medium" ]]; then
-            all_low_risk=0
-        fi
     done
 
     local module_count=${#module_counts[@]}
-    local type_count=${#type_counts[@]}
-
-    # ── Helpers ──────────────────────────────────────────────────
-
-    # Returns: feat | fix | chore
-    # feat  → pure adds    (new content arrived)
-    # fix   → pure modifies (existing content updated)
-    # chore → deletes, renames, or any mixed operation
-    _commit_type() {
-        local added="${1:-0}" modified="${2:-0}" deleted="${3:-0}" renamed="${4:-0}"
-        if   [[ "$added"    -gt 0 && "$modified" -eq 0 && "$deleted" -eq 0 && "$renamed" -eq 0 ]]; then
-            echo "feat"
-        elif [[ "$modified" -gt 0 && "$added"    -eq 0 && "$deleted" -eq 0 && "$renamed" -eq 0 ]]; then
-            echo "fix"
-        else
-            echo "chore"
-        fi
-    }
-
-    # Builds a descriptive commit subject line.
-    #
-    # Args:
-    #   $1  added count
-    #   $2  modified count
-    #   $3  deleted count
-    #   $4  renamed count
-    #   $5  module path (e.g. "Deep Learning")  — pass "" for multi-module
-    #   $6  newline-delimited file list          — used for extensions + subfolder hints
-    #
-    # Examples:
-    #   feat: add 15 pdf/pptx files to Deep Learning/ (U3-4 CNN, U5 GANS)
-    #   fix: update ipynb file in NLP/
-    #   chore: remove 15 pdf/pptx files from Deep Learning/ (U3-4 CNN, U5 GANS)
-    #   chore: reorganize 3 py/md files in NLP/
-    _build_msg() {
-        local added="${1:-0}" modified="${2:-0}" deleted="${3:-0}" renamed="${4:-0}"
-        local module="${5:-}"
-        local filelist="${6:-}"
-        local tag="${7:-[gqa]}"
-
-        local type verb prep
-        type=$(_commit_type "$added" "$modified" "$deleted" "$renamed")
-        local count=$(( added + modified + deleted + renamed ))
-
-        # Verb + preposition pair driven by dominant operation
-        if   [[ "$added"    -gt 0 && "$modified" -eq 0 && "$deleted" -eq 0 ]]; then
-            verb="add";        prep="to"
-        elif [[ "$deleted"  -gt 0 && "$added"    -eq 0 && "$modified" -eq 0 ]]; then
-            verb="remove";     prep="from"
-        elif [[ "$modified" -gt 0 && "$added"    -eq 0 && "$deleted" -eq 0 ]]; then
-            verb="update";     prep="in"
-        else
-            verb="reorganize"; prep="in"
-        fi
-
-        # ── Extension summary: up to 2 unique types, lowercase, no dot ──
-        local -A _seen_exts=()
-        local ext_list="" ext_count=0
-        while IFS= read -r f; do
-            [[ -z "$f" ]] && continue
-            local ext="${f##*.}"
-            [[ "$ext" == "$f" || -z "$ext" ]] && continue   # no extension
-            ext="${ext,,}"
-            if [[ -z "${_seen_exts[$ext]+x}" ]]; then
-                _seen_exts["$ext"]=1
-                (( ext_count++ ))
-                if   [[ $ext_count -eq 1 ]]; then ext_list="$ext"
-                elif [[ $ext_count -eq 2 ]]; then ext_list="$ext_list/$ext"
-                fi
-            fi
-        done <<< "$filelist"
-
-        # ── File noun with optional count prefix ──────────────────────
-        local file_noun
-        if [[ -n "$ext_list" ]]; then
-            [[ "$count" -gt 1 ]] && file_noun="${ext_list} files" || file_noun="${ext_list} file"
-        else
-            [[ "$count" -gt 1 ]] && file_noun="files"             || file_noun="file"
-        fi
-        local count_part=""
-        [[ "$count" -gt 1 ]] && count_part="$count "
-
-        # ── Module path segment ───────────────────────────────────────
-        local path_part=""
-        [[ -n "$module" ]] && path_part=" $prep $module/"
-
-        # ── Subfolder hints: up to 2 unique immediate subdirs ─────────
-        local -A _seen_dirs=()
-        local dir_hints="" dir_count=0
-        while IFS= read -r f; do
-            [[ -z "$f" ]] && continue
-            local rel subdir
-            if [[ -n "$module" ]]; then
-                # Within a single module: hint = first subdir inside it
-                rel="${f#"$module"/}"
-                subdir="${rel%%/*}"
-                [[ "$subdir" == "$rel" ]] && continue   # top-level file, no subdir
-            else
-                # Multi-module: hint = top-level directory name
-                subdir="${f%%/*}"
-                [[ "$subdir" == "$f" ]] && continue     # root-level file, skip
-            fi
-            [[ -z "${_seen_dirs[$subdir]+x}" ]] || continue
-            _seen_dirs["$subdir"]=1
-            (( dir_count++ ))
-            local hint="${subdir:0:15}"   # cap hint length
-            if   [[ $dir_count -eq 1 ]]; then dir_hints="$hint"
-            elif [[ $dir_count -eq 2 ]]; then dir_hints="$dir_hints, $hint"
-            fi
-        done <<< "$filelist"
-
-        local hint_part=""
-        [[ -n "$dir_hints" ]] && hint_part=" ($dir_hints)"
-
-        echo "${type}: ${verb} ${count_part}${file_noun}${path_part}${hint_part} ${tag}"
-    }
-
-    _stage_files() {
-        local filelist="$1"
-        while IFS= read -r f; do
-            [[ -z "$f" ]] && continue
-            if [[ "$DRY_RUN" -eq 1 ]]; then
-                echo -e "   ${CYAN}[dry-run]${RESET} would stage: $f"
-            else
-                git add -- "$f" || echo -e "${YELLOW}⚠️  Could not stage: $f (skipped)${RESET}"
-            fi
-        done <<< "$filelist"
-    }
-
-    _do_commit() {
-        local msg="$1"
-        if [[ "$DRY_RUN" -eq 1 ]]; then
-            echo -e "   ${CYAN}[dry-run]${RESET} would commit: $msg"
-            commit_messages+=("$msg")
-            return 0
-        fi
-        if git diff --cached --quiet; then
-            echo -e "${YELLOW}⚠️  Nothing staged for this commit — skipping.${RESET}"
-            return 0
-        fi
-        git commit -m "$msg" || {
-            echo -e "${RED}❌ Commit failed (pre-commit hook rejected it?).${RESET}"
-            return 1
-        }
-        commit_messages+=("$msg")
-    }
-
-    _show_analysis() {
-        echo ""
-        echo -e "${BLUE}${BOLD}📊 Change analysis — $file_count file(s) on branch ${CYAN}$branch${RESET}"
-        echo ""
-        echo -e "${BOLD}  📂 Module breakdown:${RESET}"
-        for key in "${!module_counts[@]}"; do
-            local s=""
-            [[ "${module_added[$key]:-0}"    -gt 0 ]] && s="added"
-            [[ "${module_modified[$key]:-0}" -gt 0 ]] && s="${s:+$s + }modified"
-            [[ "${module_deleted[$key]:-0}"  -gt 0 ]] && s="${s:+$s + }removed"
-            [[ "${module_renamed[$key]:-0}"  -gt 0 ]] && s="${s:+$s + }renamed"
-            printf "     %-24s %s file(s)  ${CYAN}[%s]${RESET}\n" \
-                "$key" "${module_counts[$key]}" "$s"
-        done
-        echo ""
-        echo -e "${BOLD}  📄 File-type breakdown:${RESET}"
-        for key in "${!type_counts[@]}"; do
-            local s=""
-            [[ "${type_added[$key]:-0}"    -gt 0 ]] && s="added"
-            [[ "${type_modified[$key]:-0}" -gt 0 ]] && s="${s:+$s + }modified"
-            [[ "${type_deleted[$key]:-0}"  -gt 0 ]] && s="${s:+$s + }removed"
-            printf "     %-24s %s file(s)  ${CYAN}[%s]${RESET}\n" \
-                "$key" "${type_counts[$key]}" "$s"
-        done
-        echo ""
-    }
-
-    # ── Build totals used by all paths ───────────────────────────
-    local total_a=0 total_m=0 total_d=0
-    for sc in "${all_statuses[@]}"; do
-        case "$sc" in A) (( total_a++ )) ;; M) (( total_m++ )) ;; D) (( total_d++ )) ;; esac
-    done
+    local complexity
+    if   (( has_high_complexity )); then complexity="high"
+    elif (( all_low_complexity ));  then complexity="low"
+    else                                 complexity="medium"
+    fi
 
     # ── Dry-run banner ───────────────────────────────────────────
-    if [[ "$DRY_RUN" -eq 1 ]]; then
+    if (( DRY_RUN )); then
         echo -e "${CYAN}ℹ️  DRY-RUN MODE — no git writes will occur.${RESET}"
     fi
 
     local hash_old
-    hash_old=$(git rev-parse --short HEAD 2>/dev/null || echo "none")
+    hash_old=$(_gqa_git rev-parse --short HEAD 2>/dev/null || echo "none")
 
     # ── Force mode ───────────────────────────────────────────────
-    # Placed here so $file_count and op totals are fully available.
-    if [[ "$FORCE" -eq 1 ]]; then
-        local summary
-        [[ "$total_a" -gt 0 ]] && summary="added"
-        [[ "$total_m" -gt 0 ]] && summary="${summary:+$summary + }modified"
-        [[ "$total_d" -gt 0 ]] && summary="${summary:+$summary + }removed"
+    if (( FORCE )); then
+        local all_filelist summary force_msg
+        printf -v all_filelist '%s\n' "${all_files[@]}"
+        _gqa_summarize_ops "$all_filelist"
+        summary="$REPLY"
         echo -e "${RED}⚠️  FORCE MODE ACTIVE — Bypassing safety checks.${RESET}"
-        local force_msg="chore: force commit $file_count files ($summary) [force:gqa]"
-        if [[ "$DRY_RUN" -eq 1 ]]; then
-            echo -e "   ${CYAN}[dry-run]${RESET} would git add ."
-            echo -e "   ${CYAN}[dry-run]${RESET} would commit: $force_msg"
-            echo -e "   ${CYAN}[dry-run]${RESET} would push to $branch"
+        force_msg="chore: force commit $file_count files ($summary) [force:gqa]"
+        if (( DRY_RUN )); then
+            _gqa_dry "would stage all changes"
+            _gqa_dry "would commit: $force_msg"
+            _gqa_dry "would push to $branch"
         else
-            git add .
-            git commit -m "$force_msg" || { echo -e "${RED}❌ Commit failed.${RESET}"; return 1; }
-            git push -u origin "$branch" || { echo -e "${RED}❌ Push failed.${RESET}"; return 1; }
+            _gqa_git add -A
+            _gqa_git commit -m "$force_msg" || { echo -e "${RED}❌ Commit failed.${RESET}"; return 1; }
+            _gqa_git push -u origin "$branch" || { echo -e "${RED}❌ Push failed.${RESET}"; return 1; }
             local hash_new
-            hash_new=$(git rev-parse --short HEAD)
+            hash_new=$(_gqa_git rev-parse --short HEAD)
             echo -e "${GREEN}🚀 Force pushed to ${BOLD}$branch${RESET}"
-            echo -e "   ${CYAN}↳${RESET} $force_msg"
+            _gqa_note "$force_msg"
             echo -e "   ${CYAN}↳${RESET} HEAD moved from ${BOLD}$hash_old${RESET} to ${BOLD}$hash_new${RESET}"
         fi
         return 0
@@ -843,217 +1086,136 @@ gqa() {
     # ═════════════════════════════════════════════════════════════
     # 🧠 DECISION ENGINE  (strict priority order)
     #
-    #   file_count    — total changed files
-    #   module_count  — distinct top-level directories
-    #   type_count    — distinct file-type buckets
-    #   has_high_risk — 1 if any source code file changed
-    #   all_low_risk  — 1 if every file is .md/.sh/.txt etc.
+    #   file_count          — total changed files
+    #   module_count        — distinct top-level directories (root files = 1)
+    #   has_high_complexity — 1 if any source/test file changed
+    #   all_low_complexity  — 1 if every file is docs/assets/scripts etc.
     #
-    # The guiding principle: interactive mode is a last resort, not a
-    # default. Auto-commit whenever the change is coherent enough that
-    # a single commit message won't be misleading. Only escalate to
-    # interactive when splitting would genuinely improve history clarity.
+    # Interactive mode is a last resort: auto-commit whenever the change
+    # is coherent enough that one message won't mislead.
     #
-    # Priority order:
-    #   Step 2 — 1 file                              → auto
-    #   Step 3 — all low-risk                        → auto
-    #   Step 4 — 1 module (any file count)           → auto
-    #   Step 5 — (reserved / removed)
-    #   Step 6 — hard stop (many modules, high risk,
-    #             large batch)                        → exit, guide manually
-    #   Step 7 — 2+ modules, any size                → interactive
+    #   Step 2 — 1 file                                  → auto
+    #   Step 3 — all low-complexity                      → auto
+    #   Step 4 — 1 module (any file count)               → auto
+    #   Step 6 — >4 modules + high complexity + >8 files → hard stop
+    #   Step 7 — 2+ modules                              → interactive
     # ═════════════════════════════════════════════════════════════
 
     declare -a commit_messages=()
-    local default_msg choice
+    local module_label
 
     # ── STEP 2: Exactly 1 file ───────────────────────────────────
-    if [[ "$file_count" -eq 1 ]]; then
-        local only_mod="${!module_counts[@]}"
-        local only_file="${all_files[0]}"
-        default_msg=$(_build_msg "$total_a" "$total_m" "$total_d" "0" \
-            "$only_mod" "$only_file" "[gqa]")
+    if (( file_count == 1 )); then
+        module_label=""
+        [[ "${all_files[0]}" == */* ]] && module_label="${all_files[0]%%/*}"
         echo -e "${GREEN}✅ Single file — auto-committing.${RESET}"
-        echo -e "   ${CYAN}↳${RESET} $default_msg"
-        if [[ "$DRY_RUN" -eq 1 ]]; then
-            echo -e "   ${CYAN}[dry-run]${RESET} would git add ."
-        else
-            git add .
-        fi
-        _do_commit "$default_msg" || return 1
+        _gqa_commit_all "$module_label" || return 1
 
-    # ── STEP 3: All files are low-risk ───────────────────────────
-    elif [[ "$all_low_risk" -eq 1 ]]; then
-        local all_filelist
-        printf -v all_filelist '%s\n' "${all_files[@]}"
-        default_msg=$(_build_msg "$total_a" "$total_m" "$total_d" "0" "" "$all_filelist" "[gqa]")
-        echo -e "${GREEN}✅ Low-risk files only — auto-committing.${RESET}"
-        echo -e "   ${CYAN}↳${RESET} $default_msg"
-        if [[ "$DRY_RUN" -eq 1 ]]; then
-            echo -e "   ${CYAN}[dry-run]${RESET} would git add ."
-        else
-            git add .
+    # ── STEP 3: All files are low-complexity ─────────────────────
+    elif (( all_low_complexity )); then
+        module_label=""
+        if (( module_count == 1 )); then
+            module_label="${!module_counts[*]}"
+            [[ "$module_label" == "." ]] && module_label=""
         fi
-        _do_commit "$default_msg" || return 1
+        echo -e "${GREEN}✅ Low-complexity files only — auto-committing.${RESET}"
+        _gqa_commit_all "$module_label" || return 1
 
     # ── STEP 4: Single module, focused ───────────────────────────
-    elif [[ "$module_count" -eq 1 ]]; then
-        local only_mod="${!module_counts[@]}"
-        local all_filelist
-        printf -v all_filelist '%s\n' "${all_files[@]}"
-        default_msg=$(_build_msg "$total_a" "$total_m" "$total_d" "0" \
-            "$only_mod" "$all_filelist" "[gqa]")
+    elif (( module_count == 1 )); then
+        module_label="${!module_counts[*]}"
+        [[ "$module_label" == "." ]] && module_label=""
         echo -e "${GREEN}✅ Single module — auto-committing.${RESET}"
-        echo -e "   ${CYAN}↳${RESET} $default_msg"
-        if [[ "$DRY_RUN" -eq 1 ]]; then
-            echo -e "   ${CYAN}[dry-run]${RESET} would git add ."
-        else
-            git add .
-        fi
-        _do_commit "$default_msg" || return 1
-
-    # ── STEP 5: (multi-module auto-commit removed) ───────────────
-    # Any change spanning 2+ modules goes directly to Step 7
-    # interactive, regardless of file count. Auto-commit is only
-    # safe when all changes are within a single module (Step 4).
+        _gqa_commit_all "$module_label" || return 1
 
     # ── STEP 6: Hard stop ────────────────────────────────────────
-    # Only fires when: high-risk source files span many modules AND
-    # the file count is large enough that a single message is genuinely
-    # misleading. Don't hard-stop on medium complexity — that's Step 7.
-    elif [[ "$module_count" -gt 4 && "$has_high_risk" -eq 1 && "$file_count" -gt 8 ]]; then
-        _show_analysis
+    elif (( module_count > 4 && has_high_complexity && file_count > 8 )); then
+        _gqa_show_analysis
         echo -e "${RED}🚨 High complexity — gqa won't auto-commit this.${RESET}"
-        echo -e "   $file_count high-risk files across $module_count modules."
+        echo -e "   $file_count files across $module_count modules, including high-complexity source files."
         echo -e "   A single commit message would be misleading here."
         echo ""
         echo -e "   ${YELLOW}Stage and commit each module manually with git add / git commit.${RESET}"
         return 1
 
     # ── STEP 7: Interactive — genuinely split-worthy ─────────────
-    # Reaches here only when: multiple modules, more than a small batch,
-    # and not so extreme that it warrants a hard stop.
-    # This is where splitting actually improves history clarity.
+    # Only multi-module changes reach here (a single module is always
+    # caught by Step 4), so the only split offered is by module.
     else
-        _show_analysis
+        _gqa_show_analysis
         echo -e "${YELLOW}⚠️  Note:${RESET} Splitting is heuristic — may break cross-module features."
         echo ""
+        echo "  Changes span $module_count modules. Choose commit mode:"
+        echo "    [1] Single commit (recommended if this is one feature)"
+        echo "    [2] Split by module"
+        echo "    [q] Cancel"
+        echo ""
+        _gqa_ask_choice || { echo -e "${YELLOW}⚠️  Cancelled — nothing was committed.${RESET}"; return 1; }
 
-        if [[ "$module_count" -gt 1 ]]; then
-            echo "  Changes span $module_count modules. Choose commit mode:"
-            echo "    [1] Single commit (recommended if this is one feature)"
-            echo "    [2] Split by module"
-            echo ""
-            read -rp "  Enter choice (1/2): " choice
-            while [[ "$choice" != "1" && "$choice" != "2" ]]; do
-                echo -e "${YELLOW}⚠️  Invalid choice. Please type 1 or 2.${RESET}"
-                read -rp "  Enter choice (1/2): " choice
-            done
+        if [[ "$REPLY" == "2" ]]; then
+            local key msg
+            local -a keys=()
+            mapfile -t keys < <(printf '%s\n' "${!module_files[@]}" | LC_ALL=C sort)
 
-            if [[ "$choice" == "2" ]]; then
-                for key in "${!module_files[@]}"; do
-                    default_msg=$(_build_msg \
-                        "${module_added[$key]:-0}" \
-                        "${module_modified[$key]:-0}" \
-                        "${module_deleted[$key]:-0}" \
-                        "${module_renamed[$key]:-0}" \
-                        "$key" "${module_files[$key]}" "[split:gqa]")
-                    echo ""
-                    echo -e "  ${BOLD}📦 Staging & committing $key/...${RESET}"
-                    echo -e "   ${CYAN}↳${RESET} $default_msg"
-                    _stage_files "${module_files[$key]}"
-                    _do_commit "$default_msg" || return 1
-                done
-            else
-                local all_filelist
-                printf -v all_filelist '%s\n' "${all_files[@]}"
-                default_msg=$(_build_msg "$total_a" "$total_m" "$total_d" "0" "" "$all_filelist" "[gqa]")
-                echo ""
-                echo -e "  ${BOLD}📦 Staging & committing all files...${RESET}"
-                echo -e "   ${CYAN}↳${RESET} $default_msg"
-                if [[ "$DRY_RUN" -eq 1 ]]; then
-                    echo -e "   ${CYAN}[dry-run]${RESET} would git add ."
-                else
-                    git add .
-                fi
-                _do_commit "$default_msg" || return 1
+            # Start from a clean index so each commit contains ONLY its own
+            # module (anything pre-staged would otherwise leak into commit #1).
+            # Nothing is lost: every change is committed by the loop below.
+            if (( ! DRY_RUN )); then
+                _gqa_git reset -q 2>/dev/null
             fi
+
+            for key in "${keys[@]}"; do
+                module_label="$key"
+                [[ "$key" == "." ]] && module_label=""
+                msg=$(_gqa_build_msg "$module_label" "[split:gqa]" "${module_files[$key]}")
+                echo ""
+                echo -e "  ${BOLD}📦 Staging & committing ${module_label:-repo root}/...${RESET}"
+                _gqa_note "$msg"
+                _gqa_stage_files "${module_files[$key]}"
+                _gqa_do_commit "$msg" || return 1
+            done
         else
-            echo "  Multiple file types in one module. Choose commit mode:"
-            echo "    [1] Single commit (recommended if this is one feature)"
-            echo "    [2] Split by file type"
             echo ""
-            read -rp "  Enter choice (1/2): " choice
-            while [[ "$choice" != "1" && "$choice" != "2" ]]; do
-                echo -e "${YELLOW}⚠️  Invalid choice. Please type 1 or 2.${RESET}"
-                read -rp "  Enter choice (1/2): " choice
-            done
-
-            if [[ "$choice" == "2" ]]; then
-                for key in "${!type_files[@]}"; do
-                    default_msg=$(_build_msg \
-                        "${type_added[$key]:-0}" \
-                        "${type_modified[$key]:-0}" \
-                        "${type_deleted[$key]:-0}" \
-                        "0" "" "${type_files[$key]}" "[split:gqa]")
-                    echo ""
-                    echo -e "  ${BOLD}📦 Staging & committing $key files...${RESET}"
-                    echo -e "   ${CYAN}↳${RESET} $default_msg"
-                    _stage_files "${type_files[$key]}"
-                    _do_commit "$default_msg" || return 1
-                done
-            else
-                local all_filelist
-                printf -v all_filelist '%s\n' "${all_files[@]}"
-                default_msg=$(_build_msg "$total_a" "$total_m" "$total_d" "0" "" "$all_filelist" "[gqa]")
-                echo ""
-                echo -e "  ${BOLD}📦 Staging & committing all files...${RESET}"
-                echo -e "   ${CYAN}↳${RESET} $default_msg"
-                if [[ "$DRY_RUN" -eq 1 ]]; then
-                    echo -e "   ${CYAN}[dry-run]${RESET} would git add ."
-                else
-                    git add .
-                fi
-                _do_commit "$default_msg" || return 1
-            fi
+            echo -e "  ${BOLD}📦 Staging & committing all files...${RESET}"
+            _gqa_commit_all "" || return 1
         fi
     fi
 
     # ── Push (always automatic — no confirmation prompt) ─────────
-    if [[ ${#commit_messages[@]} -eq 0 ]]; then
+    if (( ${#commit_messages[@]} == 0 )); then
         echo -e "\n${YELLOW}⚠️  No commits were made.${RESET}"
         return 0
     fi
 
-    # ── Remote origin check ──────────────────────────────────────
-    if ! git remote get-url origin > /dev/null 2>&1; then
+    local msg
+    if ! _gqa_git remote get-url origin > /dev/null 2>&1; then
         echo -e "\n${YELLOW}⚠️  No remote 'origin' found — skipping push.${RESET}"
         echo -e "   Add one with: git remote add origin <url>"
         echo -e "\n${GREEN}✅ ${#commit_messages[@]} commit(s) made locally on ${BOLD}$branch${RESET}"
         for msg in "${commit_messages[@]}"; do
-            echo -e "   ${CYAN}✔${RESET}  $msg"
+            printf '   %b✔%b  %s\n' "$CYAN" "$RESET" "$msg"
         done
         return 0
     fi
 
-    if [[ "$DRY_RUN" -eq 1 ]]; then
+    if (( DRY_RUN )); then
         echo -e "\n${CYAN}[dry-run]${RESET} would push ${#commit_messages[@]} commit(s) to ${BOLD}$branch${RESET}"
         for msg in "${commit_messages[@]}"; do
-            echo -e "   ${CYAN}✔${RESET}  $msg"
+            printf '   %b✔%b  %s\n' "$CYAN" "$RESET" "$msg"
         done
         return 0
     fi
 
-    git push -u origin "$branch" || {
-        echo -e "${RED}❌ Push failed. Run manually: git push -u origin $branch${RESET}"
+    _gqa_git push -u origin "$branch" || {
+        echo -e "${RED}❌ Push failed. Your commit(s) are safe locally. Fix the cause, then run: git push -u origin $branch${RESET}"
         return 1
     }
     local hash_new
-    hash_new=$(git rev-parse --short HEAD)
+    hash_new=$(_gqa_git rev-parse --short HEAD)
     echo -e "\n${GREEN}🚀 Pushed ${#commit_messages[@]} commit(s) to ${BOLD}$branch${RESET}"
     echo -e "   ${CYAN}↳${RESET} HEAD moved from ${BOLD}$hash_old${RESET} to ${BOLD}$hash_new${RESET}"
     for msg in "${commit_messages[@]}"; do
-        echo -e "   ${CYAN}✔${RESET}  $msg"
+        printf '   %b✔%b  %s\n' "$CYAN" "$RESET" "$msg"
     done
 }
 
