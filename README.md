@@ -64,7 +64,8 @@ igt version     # show installed version
 * Clean, colorized output
 * Shows current branch
 * Displays concise working tree status
-* Instant local-only check by default; pass `-f` / `--fetch` to fetch upstream first
+* Instant local sync check by default, with a silent background fetch cached by `INSPIRE_FETCH_TTL` (default `300` seconds)
+* Pass `-f` / `--fetch` for an immediate synchronous upstream fetch and sync diagnosis
 
 ---
 
@@ -165,8 +166,9 @@ Tags:
 * Compact graph view
 * Shows last 10 commits
 * Includes branches and tags
+* Instant local sync check by default (with background `INSPIRE_FETCH_TTL` cache); pass `-f` / `--fetch` to fetch upstream first
 
-> Note: Use `gf` (or `gs -f`) whenever you want to check remote sync status. Toolkit commands used outside a repository offer to initialize one first.
+> Note: Use `gf` (or `gs -f` / `gl -f`) whenever you want an immediate live remote sync check. Customize the background fetch cache with `export INSPIRE_FETCH_TTL=300` (seconds). Toolkit commands used outside a repository offer to initialize one first.
 
 ---
 

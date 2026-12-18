@@ -6,6 +6,7 @@
 #
 #  Functions:
 #    gs   — Pretty git status
+#    gf   — Smart git fetch & sync check
 #    gq   — Manual quick commit (with conventional-commit validation)
 #    gc   — Stage selected paths and commit locally (no push)
 #    gqa  — Smart automated commit (change analysis + split modes)
@@ -37,6 +38,74 @@ RED='\033[0;31m'
 CYAN='\033[0;36m'
 BOLD='\033[1m'
 RESET='\033[0m'
+
+# ── Configuration ────────────────────────────────────────────────
+# Cache TTL (seconds) for background upstream fetches in gs / gl.
+: "${INSPIRE_FETCH_TTL:=300}"
+
+# Return file modification time as Unix epoch seconds (macOS & Linux).
+_inspire_file_mtime() {
+    local path="$1"
+    [[ -e "$path" ]] || return 1
+    stat -c %Y "$path" 2>/dev/null || stat -f %m "$path" 2>/dev/null
+}
+
+# Check local sync status against upstream (zero network wait) and trigger
+# a detached, non-interactive background fetch when FETCH_HEAD is stale.
+_inspire_sync_status() {
+    local upstream counts ahead behind
+    upstream=$(git rev-parse --abbrev-ref --symbolic-full-name '@{upstream}' 2>/dev/null) || upstream=""
+    [[ -z "$upstream" || "$upstream" == "@{upstream}" ]] && return 0
+
+    counts=$(git rev-list --left-right --count "HEAD...$upstream" 2>/dev/null)
+    if [[ -n "$counts" ]]; then
+        read -r ahead behind <<< "$counts"
+        if (( behind > 0 && ahead == 0 )); then
+            echo -e "${YELLOW}⬇️  Behind ${upstream} by ${behind} commit(s) (run 'gf' or 'git pull').${RESET}"
+        elif (( ahead > 0 && behind == 0 )); then
+            echo -e "${CYAN}⬆️  Ahead of ${upstream} by ${ahead} commit(s) (run 'git push').${RESET}"
+        elif (( ahead > 0 && behind > 0 )); then
+            echo -e "${YELLOW}🔀 Diverged from ${upstream} (${ahead} ahead, ${behind} behind; run 'gf' for options).${RESET}"
+        fi
+    fi
+
+    local git_dir fetch_head mtime now ttl="${INSPIRE_FETCH_TTL:-300}"
+    [[ "$ttl" =~ ^[0-9]+$ ]] || ttl=300
+    git_dir=$(git rev-parse --git-dir 2>/dev/null) || return 0
+    fetch_head="${git_dir}/FETCH_HEAD"
+
+    local needs_fetch=0
+    if [[ ! -e "$fetch_head" ]]; then
+        needs_fetch=1
+    else
+        mtime=$(_inspire_file_mtime "$fetch_head")
+        now=$(date +%s)
+        if [[ -z "$mtime" ]] || (( now - mtime >= ttl )); then
+            needs_fetch=1
+        fi
+    fi
+
+    if (( needs_fetch == 1 )); then
+        local remote="${upstream%%/*}"
+        local remote_branch="${upstream#*/}"
+        if [[ -n "$remote" && -n "$remote_branch" ]]; then
+            if [[ -n "${GIT_SSH_COMMAND:-}" ]]; then
+                (
+                    GIT_TERMINAL_PROMPT=0 \
+                    git fetch --quiet --no-tags "$remote" "$remote_branch" \
+                    </dev/null >/dev/null 2>&1 &
+                )
+            else
+                (
+                    GIT_TERMINAL_PROMPT=0 \
+                    GIT_SSH_COMMAND="ssh -o BatchMode=yes" \
+                    git fetch --quiet --no-tags "$remote" "$remote_branch" \
+                    </dev/null >/dev/null 2>&1 &
+                )
+            fi
+        fi
+    fi
+}
 
 # Offer initialization once a toolkit command is used outside a repository.
 _inspire_require_repo() {
@@ -80,7 +149,8 @@ gf() {
 
     local branch upstream remote remote_branch counts ahead behind
     branch=$(git branch --show-current 2>/dev/null)
-    upstream=$(git rev-parse --abbrev-ref --symbolic-full-name '@{upstream}' 2>/dev/null)
+    upstream=$(git rev-parse --abbrev-ref --symbolic-full-name '@{upstream}' 2>/dev/null) || upstream=""
+    [[ "$upstream" == "@{upstream}" ]] && upstream=""
 
     if [[ -z "$upstream" ]]; then
         local target_branch="${branch:-HEAD}"
@@ -136,7 +206,8 @@ gs() {
                 echo -e ""
                 echo -e "${BOLD}Description:${RESET}"
                 echo -e "   Displays the current branch and a concise git status."
-                echo -e "   Runs locally by default for instant output."
+                echo -e "   Runs locally by default for instant output and refreshes"
+                echo -e "   upstream in the background (TTL: ${INSPIRE_FETCH_TTL:-300}s)."
                 echo -e ""
                 echo -e "${BOLD}Options:${RESET}"
                 echo -e "   ${CYAN}-f, --fetch${RESET}  Fetch upstream and report sync status before printing status."
@@ -163,6 +234,8 @@ gs() {
     _inspire_require_repo || return 0
     if (( do_fetch == 1 )); then
         gf
+    else
+        _inspire_sync_status
     fi
 
     local branch status_out
@@ -1298,27 +1371,51 @@ gqa() {
 #  gl — Pretty Git Log (last 10 commits)
 # ================================================================
 gl() {
-    if [[ "$1" == "-h" || "$1" == "--help" ]]; then
-        echo -e ""
-        echo -e "${BOLD}${BLUE}gl${RESET} — Pretty Git Log"
-        echo -e "────────────────────────────────────────"
-        echo -e "${BOLD}Usage:${RESET}"
-        echo -e "   gl"
-        echo -e ""
-        echo -e "${BOLD}Description:${RESET}"
-        echo -e "   Displays the last 10 commits as a compact, decorated graph."
-        echo -e "   Output includes branch pointers, tags, and merge topology."
-        echo -e ""
-        echo -e "${BOLD}Options:${RESET}"
-        echo -e "   ${CYAN}-h, --help${RESET}   Show this help message and exit."
-        echo -e ""
-        echo -e "${BOLD}Examples:${RESET}"
-        echo -e "   ${GREEN}gl${RESET}            # Show last 10 commits with graph"
-        echo -e ""
-        return 0
-    fi
+    local do_fetch=0
+
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            -h|--help)
+                echo -e ""
+                echo -e "${BOLD}${BLUE}gl${RESET} — Pretty Git Log"
+                echo -e "────────────────────────────────────────"
+                echo -e "${BOLD}Usage:${RESET}"
+                echo -e "   gl [-f|--fetch]"
+                echo -e ""
+                echo -e "${BOLD}Description:${RESET}"
+                echo -e "   Displays the last 10 commits as a compact, decorated graph."
+                echo -e "   Output includes branch pointers, tags, and merge topology."
+                echo -e "   Checks sync status locally by default and refreshes upstream"
+                echo -e "   in the background (TTL: ${INSPIRE_FETCH_TTL:-300}s)."
+                echo -e ""
+                echo -e "${BOLD}Options:${RESET}"
+                echo -e "   ${CYAN}-f, --fetch${RESET}  Fetch upstream and report sync status before showing log."
+                echo -e "   ${CYAN}-h, --help${RESET}   Show this help message and exit."
+                echo -e ""
+                echo -e "${BOLD}Examples:${RESET}"
+                echo -e "   ${GREEN}gl${RESET}            # Show last 10 commits with graph (instant)"
+                echo -e "   ${GREEN}gl -f${RESET}         # Fetch upstream, then show last 10 commits"
+                echo -e ""
+                return 0
+                ;;
+            -f|--fetch)
+                do_fetch=1
+                shift
+                ;;
+            *)
+                echo -e "${RED}❌ Unknown option: $1${RESET}"
+                echo -e "   Run ${CYAN}gl --help${RESET} for usage."
+                return 1
+                ;;
+        esac
+    done
 
     _inspire_require_repo || return 0
+    if (( do_fetch == 1 )); then
+        gf
+    else
+        _inspire_sync_status
+    fi
     git log --oneline --graph --decorate -10
 }
 
