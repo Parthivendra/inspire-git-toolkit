@@ -50,6 +50,13 @@ _inspire_file_mtime() {
     stat -c %Y "$path" 2>/dev/null || stat -f %m "$path" 2>/dev/null
 }
 
+# Path of the "last successful fetch" marker for an upstream (e.g. origin/main).
+_inspire_fetch_marker() {
+    local git_dir
+    git_dir=$(git rev-parse --git-dir 2>/dev/null) || return 1
+    printf '%s/inspire-fetch-%s' "$git_dir" "${1//[^A-Za-z0-9._-]/_}"
+}
+
 # Check local sync status against upstream (zero network wait) and trigger
 # a detached, non-interactive background fetch when FETCH_HEAD is stale.
 _inspire_sync_status() {
@@ -61,7 +68,7 @@ _inspire_sync_status() {
     if [[ -n "$counts" ]]; then
         read -r ahead behind <<< "$counts"
         if (( behind > 0 && ahead == 0 )); then
-            echo -e "${YELLOW}⬇️  Behind ${upstream} by ${behind} commit(s) (run 'gf' or 'git pull').${RESET}"
+            echo -e "${YELLOW}⬇️  Behind ${upstream} by ${behind} commit(s) (run 'gf').${RESET}"
         elif (( ahead > 0 && behind == 0 )); then
             echo -e "${CYAN}⬆️  Ahead of ${upstream} by ${ahead} commit(s) (run 'git push').${RESET}"
         elif (( ahead > 0 && behind > 0 )); then
@@ -69,42 +76,69 @@ _inspire_sync_status() {
         fi
     fi
 
-    local git_dir fetch_head mtime now ttl="${INSPIRE_FETCH_TTL:-300}"
+    local git_dir marker mtime now ttl="${INSPIRE_FETCH_TTL:-300}"
     [[ "$ttl" =~ ^[0-9]+$ ]] || ttl=300
     git_dir=$(git rev-parse --git-dir 2>/dev/null) || return 0
-    fetch_head="${git_dir}/FETCH_HEAD"
+
+    # Work out which remote/branch the upstream really is. A local upstream
+    # (branch.<name>.remote = ".") has nothing to fetch.
+    local branch remote remote_branch merge_ref
+    branch=$(git branch --show-current 2>/dev/null)
+    remote=$(git config "branch.${branch}.remote" 2>/dev/null)
+    merge_ref=$(git config "branch.${branch}.merge" 2>/dev/null)
+    remote_branch="${merge_ref#refs/heads/}"
+    if [[ -z "$remote" || -z "$remote_branch" ]]; then
+        remote="${upstream%%/*}"
+        remote_branch="${upstream#*/}"
+    fi
+    [[ "$remote" == "." ]] && return 0
+    [[ -n "$remote" && -n "$remote_branch" ]] || return 0
+
+    # Freshness is tracked per upstream in our own marker file, touched only
+    # after a SUCCESSFUL fetch. FETCH_HEAD is not reliable for this: any fetch
+    # of any branch (even a failed one) refreshes it.
+    marker=$(_inspire_fetch_marker "$upstream") || return 0
 
     local needs_fetch=0
-    if [[ ! -e "$fetch_head" ]]; then
+    if [[ ! -e "$marker" ]]; then
         needs_fetch=1
     else
-        mtime=$(_inspire_file_mtime "$fetch_head")
+        mtime=$(_inspire_file_mtime "$marker")
         now=$(date +%s)
         if [[ -z "$mtime" ]] || (( now - mtime >= ttl )); then
             needs_fetch=1
         fi
     fi
 
-    if (( needs_fetch == 1 )); then
-        local remote="${upstream%%/*}"
-        local remote_branch="${upstream#*/}"
-        if [[ -n "$remote" && -n "$remote_branch" ]]; then
-            if [[ -n "${GIT_SSH_COMMAND:-}" ]]; then
-                (
-                    GIT_TERMINAL_PROMPT=0 \
-                    git fetch --quiet --no-tags "$remote" "$remote_branch" \
-                    </dev/null >/dev/null 2>&1 &
-                )
-            else
-                (
-                    GIT_TERMINAL_PROMPT=0 \
-                    GIT_SSH_COMMAND="ssh -o BatchMode=yes" \
-                    git fetch --quiet --no-tags "$remote" "$remote_branch" \
-                    </dev/null >/dev/null 2>&1 &
-                )
-            fi
+    (( needs_fetch == 1 )) || return 0
+
+    # One background fetch per repository at a time: mkdir is an atomic,
+    # portable lock (macOS has no flock). A lock older than 2 minutes is
+    # treated as left behind by a killed process.
+    local lock="${git_dir}/inspire-fetch.lock" lock_mtime
+    if ! mkdir "$lock" 2>/dev/null; then
+        lock_mtime=$(_inspire_file_mtime "$lock")
+        now=$(date +%s)
+        if [[ -n "$lock_mtime" ]] && (( now - lock_mtime > 120 )); then
+            rmdir "$lock" 2>/dev/null && mkdir "$lock" 2>/dev/null || return 0
+        else
+            return 0
         fi
     fi
+
+    # Never prompt, give up connecting after 10s, abort a crawling HTTP
+    # transfer after 15s. A GIT_SSH_COMMAND you set yourself is respected.
+    local ssh_cmd="${GIT_SSH_COMMAND:-ssh -o BatchMode=yes -o ConnectTimeout=10}"
+    (
+        (
+            GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND="$ssh_cmd" \
+            git -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=15 \
+                fetch --quiet --no-tags "$remote" "$remote_branch" \
+                </dev/null >/dev/null 2>&1 \
+            && touch "$marker"
+            rmdir "$lock" 2>/dev/null
+        ) &
+    )
 }
 
 # Offer initialization once a toolkit command is used outside a repository.
@@ -117,6 +151,58 @@ _inspire_require_repo() {
     case "$answer" in
         [yY]|[yY][eE][sS]) gi || return 1 ;;
         *) echo "No changes made."; return 1 ;;
+    esac
+}
+
+# ── gf helpers ───────────────────────────────────────────────────
+
+# Print up to $3 commits of range $1 (one per line), then "…and N more".
+#   $1 = git revision range   $2 = total commits in it   $3 = max lines (default 5)
+_inspire_gf_commits() {
+    local range="$1" total="$2" max="${3:-5}"
+    git log --no-decorate --format='     %h %s' -n "$max" "$range" 2>/dev/null
+    if (( total > max )); then
+        echo "     …and $(( total - max )) more"
+    fi
+    return 0
+}
+
+# Join a newline-separated list as "a, b, c, +2 more".   $1 = list, $2 = max shown (default 3)
+_inspire_gf_join() {
+    local list="$1" max="${2:-3}" n=0 out="" line
+    while IFS= read -r line; do
+        [[ -z "$line" ]] && continue
+        n=$(( n + 1 ))
+        if (( n <= max )); then out="${out:+$out, }$line"; fi
+    done <<< "$list"
+    if (( n > max )); then out="$out, +$(( n - max )) more"; fi
+    printf '%s' "$out"
+}
+
+# Print the lines two newline-separated lists have in common.
+_inspire_gf_overlap() {
+    LC_ALL=C comm -12 \
+        <(printf '%s\n' "$1" | LC_ALL=C sort -u) \
+        <(printf '%s\n' "$2" | LC_ALL=C sort -u) | sed '/^$/d'
+}
+
+# Classify captured `git fetch` output as: gone | auth | network | other
+#   gone    = the upstream branch no longer exists on the remote
+_inspire_gf_classify_fetch_error() {
+    case "$1" in
+        *"couldn't find remote ref"*)
+            echo gone ;;
+        *"Authentication failed"*|*"Permission denied"*|*"could not read Username"*|\
+        *"could not read Password"*|*"terminal prompts disabled"*|*"Host key verification failed"*|\
+        *"Repository not found"*|*"Invalid username or password"*|*"error: 40"*)
+            echo auth ;;
+        *"Could not resolve host"*|*"unable to access"*|*"Connection timed out"*|\
+        *"Connection refused"*|*"Network is unreachable"*|*"Operation timed out"*|\
+        *"Connection reset"*|*"early EOF"*|*"timed out"*|*"Could not read from remote repository"*|\
+        *"does not appear to be a git repository"*|*"No route to host"*)
+            echo network ;;
+        *)
+            echo other ;;
     esac
 }
 
@@ -133,8 +219,11 @@ gf() {
         echo -e ""
         echo -e "${BOLD}Description:${RESET}"
         echo -e "   Fetches the current branch's upstream quietly and reports"
-        echo -e "   whether your local branch is up to date, ahead, behind, or diverged,"
-        echo -e "   along with a suggested next command."
+        echo -e "   whether your local branch is up to date, ahead, behind, or diverged."
+        echo -e "   It lists the incoming / outgoing commits, previews whether a merge"
+        echo -e "   would conflict, and suggests a next command that fits your state"
+        echo -e "   (uncommitted changes, no upstream, deleted upstream, detached HEAD)."
+        echo -e "   If the remote can't be reached it shows the last known state instead."
         echo -e ""
         echo -e "${BOLD}Options:${RESET}"
         echo -e "   ${CYAN}-h, --help${RESET}   Show this help message and exit."
@@ -147,44 +236,188 @@ gf() {
 
     _inspire_require_repo || return 0
 
-    local branch upstream remote remote_branch counts ahead behind
+    local top branch upstream remote remote_branch merge_ref counts ahead behind
+    local fetch_out fetch_rc fetch_kind stale=0 dirty=0
+
+    top=$(git rev-parse --show-toplevel 2>/dev/null) || return 0
     branch=$(git branch --show-current 2>/dev/null)
+
+    # ── Detached HEAD: there is no branch to compare with a remote ──
+    if [[ -z "$branch" ]]; then
+        local short
+        short=$(git rev-parse --short HEAD 2>/dev/null)
+        echo -e "${YELLOW}⚠️  Detached HEAD${short:+ at ${short}} — there is no branch to compare with a remote.${RESET}"
+        echo -e "   Suggested: ${CYAN}git switch <branch>${RESET}, or ${CYAN}git switch -c <new-branch>${RESET} to keep any commits made here"
+        return 0
+    fi
+
     upstream=$(git rev-parse --abbrev-ref --symbolic-full-name '@{upstream}' 2>/dev/null) || upstream=""
     [[ "$upstream" == "@{upstream}" ]] && upstream=""
 
+    # ── No upstream: work out which of three situations this is ─────
     if [[ -z "$upstream" ]]; then
-        local target_branch="${branch:-HEAD}"
-        echo -e "${YELLOW}⚠️  No remote tracking branch configured for '${target_branch}'.${RESET}"
-        echo -e "   Suggested: ${CYAN}git push -u origin ${target_branch}${RESET}"
+        local remotes rem
+        remotes=$(git remote 2>/dev/null)
+
+        if [[ -z "$remotes" ]]; then
+            echo -e "${YELLOW}⚠️  No remote is configured for this repository.${RESET}"
+            echo -e "   Suggested: ${CYAN}git remote add origin <url>${RESET}, then ${CYAN}git push -u origin ${branch}${RESET}"
+            return 0
+        fi
+
+        # Prefer 'origin'; otherwise the first remote listed
+        if printf '%s\n' "$remotes" | grep -qx 'origin'; then
+            rem="origin"
+        else
+            rem=$(printf '%s\n' "$remotes" | head -n 1)
+        fi
+
+        echo -e "${YELLOW}⚠️  No remote tracking branch configured for '${branch}'.${RESET}"
+        if ! git rev-parse --verify --quiet HEAD >/dev/null 2>&1; then
+            echo -e "   No commits yet. Suggested: ${CYAN}gq${RESET} or ${CYAN}gqa${RESET}, then ${CYAN}git push -u ${rem} ${branch}${RESET}"
+        elif git show-ref --verify --quiet "refs/remotes/${rem}/${branch}"; then
+            echo -e "   '${rem}/${branch}' already exists. Suggested: ${CYAN}git branch --set-upstream-to=${rem}/${branch}${RESET}"
+        else
+            echo -e "   Suggested: ${CYAN}git push -u ${rem} ${branch}${RESET}"
+        fi
         return 0
     fi
 
-    remote="${upstream%%/*}"
-    remote_branch="${upstream#*/}"
-
-    if ! git fetch --quiet --no-tags "$remote" "$remote_branch" 2>/dev/null; then
-        echo -e "${YELLOW}⚠️  Could not reach remote '${remote}'; showing local status only.${RESET}"
-        return 0
+    # Resolve remote + branch from config (robust for slashes in names);
+    # fall back to splitting the upstream string.
+    remote=$(git config "branch.${branch}.remote" 2>/dev/null)
+    merge_ref=$(git config "branch.${branch}.merge" 2>/dev/null)
+    remote_branch="${merge_ref#refs/heads/}"
+    if [[ -z "$remote" || -z "$remote_branch" ]]; then
+        remote="${upstream%%/*}"
+        remote_branch="${upstream#*/}"
     fi
 
-    counts=$(git rev-list --left-right --count "HEAD...$upstream" 2>/dev/null) || return 0
+    # ── Fetch (skipped when the upstream is just another local branch) ──
+    # Fails fast instead of hanging: no credential prompts, 10s SSH connect
+    # timeout, and HTTP aborts if the transfer crawls for 15s.
+    if [[ "$remote" != "." ]]; then
+        if [[ -n "${GIT_SSH_COMMAND:-}" ]]; then
+            fetch_out=$(GIT_TERMINAL_PROMPT=0 \
+                git -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=15 \
+                fetch --quiet --no-tags "$remote" "$remote_branch" </dev/null 2>&1)
+            fetch_rc=$?
+        else
+            fetch_out=$(GIT_TERMINAL_PROMPT=0 \
+                GIT_SSH_COMMAND="ssh -o BatchMode=yes -o ConnectTimeout=10" \
+                git -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=15 \
+                fetch --quiet --no-tags "$remote" "$remote_branch" </dev/null 2>&1)
+            fetch_rc=$?
+        fi
+
+        if (( fetch_rc == 0 )); then
+            touch "$(_inspire_fetch_marker "$upstream")" 2>/dev/null
+        else
+            fetch_kind=$(_inspire_gf_classify_fetch_error "$fetch_out")
+            case "$fetch_kind" in
+                gone)
+                    echo -e "${YELLOW}⚠️  Upstream branch '${upstream}' no longer exists on '${remote}' (deleted after a merge?).${RESET}"
+                    echo -e "   Suggested: ${CYAN}git push -u ${remote} ${branch}${RESET} to recreate it, or ${CYAN}git branch --unset-upstream${RESET} to stop tracking it"
+                    return 0
+                    ;;
+                auth)
+                    echo -e "${YELLOW}⚠️  Could not authenticate with '${remote}' (or the repository was not found); showing last known state of ${upstream}.${RESET}"
+                    echo -e "   Check your credentials / SSH agent, then run ${CYAN}gf${RESET} again."
+                    ;;
+                network)
+                    echo -e "${YELLOW}⚠️  Could not reach remote '${remote}'; showing last known state of ${upstream}.${RESET}"
+                    ;;
+                *)
+                    echo -e "${YELLOW}⚠️  Fetch from '${remote}' failed; showing last known state of ${upstream}.${RESET}"
+                    echo -e "   ${fetch_out%%$'\n'*}"
+                    ;;
+            esac
+            stale=1
+        fi
+    fi
+
+    counts=$(git rev-list --left-right --count "HEAD...$upstream" 2>/dev/null)
+    if [[ -z "$counts" ]]; then
+        echo -e "${YELLOW}⚠️  No local copy of '${upstream}' yet; reconnect and run ${CYAN}gf${YELLOW} again.${RESET}"
+        return 0
+    fi
     read -r ahead behind <<< "$counts"
 
+    [[ -n "$(git status --porcelain 2>/dev/null)" ]] && dirty=1
+
+    # ── Report ──────────────────────────────────────────────────────
     if (( ahead == 0 && behind == 0 )); then
-        echo -e "${GREEN}✅ Up to date with ${upstream}.${RESET}"
+        if (( stale == 1 )); then
+            echo -e "${GREEN}✅ Up to date with ${upstream} as of the last fetch.${RESET}"
+        else
+            echo -e "${GREEN}✅ Up to date with ${upstream}.${RESET}"
+        fi
+
     elif (( behind > 0 && ahead == 0 )); then
         echo -e "${YELLOW}⬇️  Your branch is ${behind} commit(s) behind ${upstream}.${RESET}"
-        echo -e "   Suggested: ${CYAN}git pull${RESET}"
+        echo -e "   Incoming:"
+        _inspire_gf_commits "HEAD..${upstream}" "$behind"
+        local incoming_files dirty_files overlap
+        if (( dirty == 1 )); then
+            incoming_files=$(git -C "$top" diff --name-only HEAD "$upstream" 2>/dev/null)
+            dirty_files=$( { git -C "$top" diff --name-only HEAD; \
+                             git -C "$top" ls-files --others --exclude-standard; } 2>/dev/null )
+            overlap=$(_inspire_gf_overlap "$dirty_files" "$incoming_files")
+        fi
+        if [[ -n "$overlap" ]]; then
+            echo -e "   ${YELLOW}Your uncommitted changes overlap incoming changes in $(_inspire_gf_join "$overlap" 3).${RESET}"
+            echo -e "   Suggested: ${CYAN}git pull --autostash${RESET} (or commit first with ${CYAN}gq${RESET} / ${CYAN}gqa${RESET})"
+        else
+            echo -e "   Suggested: ${CYAN}git pull${RESET}"
+        fi
+
     elif (( ahead > 0 && behind == 0 )); then
         echo -e "${CYAN}⬆️  Your branch is ${ahead} commit(s) ahead of ${upstream}.${RESET}"
-        if [[ -n "$(git status --porcelain 2>/dev/null)" ]]; then
-            echo -e "   Suggested: ${CYAN}gq${RESET} or ${CYAN}gqa${RESET} (uncommitted changes), then ${CYAN}git push${RESET}"
+        echo -e "   Outgoing:"
+        _inspire_gf_commits "${upstream}..HEAD" "$ahead"
+        if (( dirty == 1 )); then
+            echo -e "   Suggested: ${CYAN}gq${RESET} / ${CYAN}gqa${RESET} (commit & push uncommitted changes), or ${CYAN}git push${RESET}"
         else
             echo -e "   Suggested: ${CYAN}git push${RESET}"
         fi
+
     else
         echo -e "${YELLOW}🔀 Your branch has diverged from ${upstream} (${ahead} ahead, ${behind} behind).${RESET}"
-        echo -e "   Suggested: ${CYAN}git pull --rebase${RESET} (linear history) or ${CYAN}git pull${RESET} (merge)"
+        echo -e "   Incoming:"
+        _inspire_gf_commits "HEAD..${upstream}" "$behind"
+        echo -e "   Outgoing:"
+        _inspire_gf_commits "${upstream}..HEAD" "$ahead"
+
+        # Merge preview: Git 2.38+ can simulate the merge without touching
+        # your working tree. Older Git falls back to "did both sides edit
+        # the same files?".
+        local mt_out mt_rc mb local_files remote_files overlap_files
+        mt_out=$(git merge-tree --write-tree --name-only --no-messages HEAD "$upstream" 2>/dev/null)
+        mt_rc=$?
+        if (( mt_rc == 0 )); then
+            echo -e "   ${GREEN}Merge preview: no conflicts expected.${RESET}"
+        elif (( mt_rc == 1 )); then
+            overlap_files=$(printf '%s\n' "$mt_out" | sed -E '1{/^[0-9a-f]{40,64}$/d;};/^$/d')
+            echo -e "   ${YELLOW}Merge preview: conflicts expected in $(_inspire_gf_join "$overlap_files" 4).${RESET}"
+        else
+            mb=$(git merge-base HEAD "$upstream" 2>/dev/null)
+            if [[ -n "$mb" ]]; then
+                local_files=$(git -C "$top" diff --name-only "$mb" HEAD 2>/dev/null)
+                remote_files=$(git -C "$top" diff --name-only "$mb" "$upstream" 2>/dev/null)
+                overlap_files=$(_inspire_gf_overlap "$local_files" "$remote_files")
+                if [[ -z "$overlap_files" ]]; then
+                    echo -e "   ${GREEN}No overlapping files — a merge or rebase should apply cleanly.${RESET}"
+                else
+                    echo -e "   ${YELLOW}Both sides changed $(_inspire_gf_join "$overlap_files" 4) (possible conflicts).${RESET}"
+                fi
+            fi
+        fi
+
+        if (( dirty == 1 )); then
+            echo -e "   You have uncommitted changes. Suggested: commit first (${CYAN}gq${RESET} / ${CYAN}gqa${RESET}), or ${CYAN}git pull --rebase --autostash${RESET}"
+        else
+            echo -e "   Suggested: ${CYAN}git pull --rebase${RESET} (linear history) or ${CYAN}git pull --no-rebase${RESET} (merge)"
+        fi
     fi
 }
 
