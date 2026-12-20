@@ -79,8 +79,9 @@ igt version     # show installed version
 
 ### 🔵 `gq` — Quick Commit (Validated)
 
-* Stages all changes
+* Stages all changes (or specified paths)
 * Enforces **Conventional Commits**
+* Supports `-f` / `--force` to skip validation and use any custom message (or `"chore: forced commit"` if omitted)
 * Pushes automatically to current branch
 
 ### 🟣 `gc` — Stage and Commit (Local)

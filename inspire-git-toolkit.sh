@@ -493,7 +493,7 @@ gs() {
 # ================================================================
 #  gq — Manual Quick Commit  (conventional commit + validation)
 #
-#  Usage: gq [pathspec ...] "feat: add login form"
+#  Usage: gq [options] [pathspec ...] "feat: add login form"
 # ================================================================
 gq() {
     if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
@@ -501,8 +501,8 @@ gq() {
         echo -e "${BOLD}${BLUE}gq${RESET} — Manual Quick Commit"
         echo -e "────────────────────────────────────────"
         echo -e "${BOLD}Usage:${RESET}"
-        echo -e "   gq [path ...] \"<type>: <description>\""
-        echo -e "   gq \"<type>: <description>\" [path ...]"
+        echo -e "   gq [options] [path ...] \"<type>: <description>\""
+        echo -e "   gq [options] \"<type>: <description>\" [path ...]"
         echo -e ""
         echo -e "${BOLD}Description:${RESET}"
         echo -e "   Stages the given files or directories (or all changes if no paths"
@@ -510,6 +510,7 @@ gq() {
         echo -e "   pushes to the current branch's remote."
         echo -e ""
         echo -e "${BOLD}Options:${RESET}"
+        echo -e "   ${CYAN}-f, --force${RESET}  Skip commit message validation; use any message or default (\"chore: forced commit\")."
         echo -e "   ${CYAN}-h, --help${RESET}   Show this help message and exit."
         echo -e ""
         echo -e "${BOLD}Commit Types:${RESET}"
@@ -536,6 +537,8 @@ gq() {
         echo -e "   ${GREEN}gq src/app.sh README.md \"fix: resolve null pointer in auth middleware\"${RESET}"
         echo -e "   ${GREEN}gq \"docs: update README with setup instructions\" README.md${RESET}"
         echo -e "   ${GREEN}gq \"chore: update dependencies to latest versions\"${RESET}"
+        echo -e "   ${GREEN}gq -f \"quick save before switching branches\"${RESET}"
+        echo -e "   ${GREEN}gq -f${RESET}"
         echo -e ""
         return 0
     fi
@@ -543,19 +546,42 @@ gq() {
     _inspire_require_repo || return 0
 
     local msg="" content arg git_output
+    local force=false
     local -a paths=()
-    # Accept the message first or last; locate it by its conventional prefix.
+    local -a other_args=()
+    # Accept -f/--force, paths, and the message in any order.
     for arg in "$@"; do
-        if [[ "$arg" =~ ^(feat|fix|docs|style|refactor|test|chore|perf|build|ci|revert):\  ]]; then
+        if [[ "$arg" == "-f" || "$arg" == "--force" ]]; then
+            force=true
+        elif [[ "$arg" =~ ^(feat|fix|docs|style|refactor|test|chore|perf|build|ci|revert):\  ]]; then
             if [[ -n "$msg" ]]; then
                 echo -e "${RED}❌ Provide exactly one commit message.${RESET}"
                 return 1
             fi
             msg="$arg"
         else
-            paths+=("$arg")
+            other_args+=("$arg")
         fi
     done
+
+    if [[ "$force" == true ]]; then
+        for arg in "${other_args[@]}"; do
+            if [[ -z "$arg" ]]; then
+                echo -e "${RED}❌ Commit message cannot be empty.${RESET}"
+                return 1
+            elif [[ -e "$arg" ]] || [[ -n "$(git status --porcelain -- "$arg" 2>/dev/null)" ]] || git ls-files --error-unmatch -- "$arg" >/dev/null 2>&1; then
+                paths+=("$arg")
+            else
+                if [[ -n "$msg" ]]; then
+                    echo -e "${RED}❌ Provide exactly one commit message.${RESET}"
+                    return 1
+                fi
+                msg="$arg"
+            fi
+        done
+    else
+        paths=("${other_args[@]}")
+    fi
 
     local -a commit_paths=()
     if [[ ${#paths[@]} -eq 0 ]]; then
@@ -575,7 +601,9 @@ gq() {
     fi
 
     if [[ -z "$msg" ]]; then
-        if [[ $# -eq 0 ]]; then
+        if [[ "$force" == true ]]; then
+            msg="chore: forced commit"
+        elif [[ $# -eq 0 ]]; then
             echo -e "${YELLOW}⚠️  Commit message required.${RESET}"
             echo '   Usage: gq [path ...] "type: meaningful message"'
             return 1
@@ -587,18 +615,20 @@ gq() {
         fi
     fi
 
-    # ── Validation 2: minimum description length ─────────────────
-    content=$(printf '%s\n' "$msg" | cut -d':' -f2- | xargs)
+    if [[ "$force" != true ]]; then
+        # ── Validation 2: minimum description length ─────────────────
+        content=$(printf '%s\n' "$msg" | cut -d':' -f2- | xargs)
 
-    if [[ ${#content} -lt 10 ]]; then
-        echo -e "${RED}❌ Message too short (min 10 chars after the type prefix).${RESET}"
-        return 1
-    fi
+        if [[ ${#content} -lt 10 ]]; then
+            echo -e "${RED}❌ Message too short (min 10 chars after the type prefix).${RESET}"
+            return 1
+        fi
 
-    # ── Validation 3: reject single-word vague descriptions ──────
-    if printf '%s\n' "$content" | grep -qiE "^(update|changes|fix|minor|misc|stuff|wip|temp|test|cleanup)$"; then
-        echo -e "${RED}❌ Vague commit message — be specific about what changed.${RESET}"
-        return 1
+        # ── Validation 3: reject single-word vague descriptions ──────
+        if printf '%s\n' "$content" | grep -qiE "^(update|changes|fix|minor|misc|stuff|wip|temp|test|cleanup)$"; then
+            echo -e "${RED}❌ Vague commit message — be specific about what changed.${RESET}"
+            return 1
+        fi
     fi
 
     local branch
@@ -1768,7 +1798,7 @@ igt() {
             ;;
 
         version)
-            echo "Inspire Git Toolkit v3.1.0"
+            echo "Inspire Git Toolkit v3.2.0"
             ;;
 
         init|gi)
