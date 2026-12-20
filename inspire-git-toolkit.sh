@@ -493,19 +493,21 @@ gs() {
 # ================================================================
 #  gq — Manual Quick Commit  (conventional commit + validation)
 #
-#  Usage: gq "feat: add login form"
+#  Usage: gq [pathspec ...] "feat: add login form"
 # ================================================================
 gq() {
-    if [[ "$1" == "-h" || "$1" == "--help" ]]; then
+    if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
         echo -e ""
         echo -e "${BOLD}${BLUE}gq${RESET} — Manual Quick Commit"
         echo -e "────────────────────────────────────────"
         echo -e "${BOLD}Usage:${RESET}"
-        echo -e "   gq \"<type>: <description>\""
+        echo -e "   gq [path ...] \"<type>: <description>\""
+        echo -e "   gq \"<type>: <description>\" [path ...]"
         echo -e ""
         echo -e "${BOLD}Description:${RESET}"
-        echo -e "   Stages all changes, validates a conventional commit message,"
-        echo -e "   commits, and pushes to the current branch's remote."
+        echo -e "   Stages the given files or directories (or all changes if no paths"
+        echo -e "   are given), validates a conventional commit message, commits, and"
+        echo -e "   pushes to the current branch's remote."
         echo -e ""
         echo -e "${BOLD}Options:${RESET}"
         echo -e "   ${CYAN}-h, --help${RESET}   Show this help message and exit."
@@ -531,8 +533,8 @@ gq() {
         echo -e ""
         echo -e "${BOLD}Examples:${RESET}"
         echo -e "   ${GREEN}gq \"feat: add user login form with validation\"${RESET}"
-        echo -e "   ${GREEN}gq \"fix: resolve null pointer in auth middleware\"${RESET}"
-        echo -e "   ${GREEN}gq \"docs: update README with setup instructions\"${RESET}"
+        echo -e "   ${GREEN}gq src/app.sh README.md \"fix: resolve null pointer in auth middleware\"${RESET}"
+        echo -e "   ${GREEN}gq \"docs: update README with setup instructions\" README.md${RESET}"
         echo -e "   ${GREEN}gq \"chore: update dependencies to latest versions\"${RESET}"
         echo -e ""
         return 0
@@ -540,31 +542,53 @@ gq() {
 
     _inspire_require_repo || return 0
 
-    if [[ -z "$(git status --porcelain)" ]]; then
-        echo -e "${YELLOW}⚠️  Nothing to commit — working tree clean.${RESET}"
+    local msg="" content arg git_output
+    local -a paths=()
+    # Accept the message first or last; locate it by its conventional prefix.
+    for arg in "$@"; do
+        if [[ "$arg" =~ ^(feat|fix|docs|style|refactor|test|chore|perf|build|ci|revert):\  ]]; then
+            if [[ -n "$msg" ]]; then
+                echo -e "${RED}❌ Provide exactly one commit message.${RESET}"
+                return 1
+            fi
+            msg="$arg"
+        else
+            paths+=("$arg")
+        fi
+    done
+
+    local -a commit_paths=()
+    if [[ ${#paths[@]} -eq 0 ]]; then
+        commit_paths=(.)
+    else
+        commit_paths=("${paths[@]}")
+    fi
+
+    if [[ -z "$(git status --porcelain -- "${commit_paths[@]}" 2>/dev/null)" ]]; then
+        if [[ ${#paths[@]} -gt 0 ]]; then
+            echo -e "${YELLOW}⚠️  No changes to commit for the requested path(s). They may already be committed.${RESET}"
+        else
+            echo -e "${YELLOW}⚠️  Nothing to commit — working tree clean.${RESET}"
+        fi
         _inspire_check_ahead_notice
         return 0
     fi
 
-    if [[ -z "$1" ]]; then
-        echo -e "${YELLOW}⚠️  Commit message required.${RESET}"
-        echo "   Usage: gq \"type: meaningful message\""
-        return 1
-    fi
-
-    local msg="$1"
-
-    # ── Validation 1: conventional commit prefix ─────────────────
-    if ! echo "$msg" | grep -qE "^(feat|fix|docs|style|refactor|test|chore|perf|build|ci|revert): "; then
-        echo -e "${RED}❌ Invalid commit type.${RESET}"
-        echo "   Use one of: feat, fix, docs, style, refactor, test, chore, perf, build, ci, revert"
-        echo "   Example:    feat: add login form"
-        return 1
+    if [[ -z "$msg" ]]; then
+        if [[ $# -eq 0 ]]; then
+            echo -e "${YELLOW}⚠️  Commit message required.${RESET}"
+            echo '   Usage: gq [path ...] "type: meaningful message"'
+            return 1
+        else
+            echo -e "${RED}❌ Invalid commit type.${RESET}"
+            echo "   Use one of: feat, fix, docs, style, refactor, test, chore, perf, build, ci, revert"
+            echo "   Example:    feat: add login form"
+            return 1
+        fi
     fi
 
     # ── Validation 2: minimum description length ─────────────────
-    local content
-    content=$(echo "$msg" | cut -d':' -f2- | xargs)
+    content=$(printf '%s\n' "$msg" | cut -d':' -f2- | xargs)
 
     if [[ ${#content} -lt 10 ]]; then
         echo -e "${RED}❌ Message too short (min 10 chars after the type prefix).${RESET}"
@@ -572,7 +596,7 @@ gq() {
     fi
 
     # ── Validation 3: reject single-word vague descriptions ──────
-    if echo "$content" | grep -qiE "^(update|changes|fix|minor|misc|stuff|wip|temp|test|cleanup)$"; then
+    if printf '%s\n' "$content" | grep -qiE "^(update|changes|fix|minor|misc|stuff|wip|temp|test|cleanup)$"; then
         echo -e "${RED}❌ Vague commit message — be specific about what changed.${RESET}"
         return 1
     fi
@@ -590,8 +614,27 @@ gq() {
     echo -e "${GREEN}✅ Quick commit — staging and pushing to ${BOLD}$branch${RESET}."
     echo -e "   ${CYAN}↳${RESET} $msg"
 
-    git add . &&
-    git commit -m "$msg" || { echo -e "${RED}❌ Commit failed.${RESET}"; return 1; }
+    if ! git_output=$(git add -- "${commit_paths[@]}" 2>&1); then
+        echo -e "${RED}❌ Couldn't stage those path(s). Check the spelling and try again.${RESET}"
+        if [[ -n "$git_output" ]]; then
+            while IFS= read -r arg; do
+                echo -e "   ${RED}${arg}${RESET}"
+            done <<< "$git_output"
+        fi
+        return 1
+    fi
+
+    # Limit the commit to these pathspecs so unrelated staged files are untouched.
+    if ! git_output=$(git commit -m "$msg" --only -- "${commit_paths[@]}" 2>&1); then
+        echo -e "${RED}❌ Commit failed.${RESET}"
+        if [[ -n "$git_output" ]]; then
+            while IFS= read -r arg; do
+                echo -e "   ${RED}${arg}${RESET}"
+            done <<< "$git_output"
+        fi
+        return 1
+    fi
+
     git push -u origin "$branch" || { echo -e "${RED}❌ Push failed.${RESET}"; return 1; }
 
     local hash_new
@@ -1725,7 +1768,7 @@ igt() {
             ;;
 
         version)
-            echo "Inspire Git Toolkit v3.0.0"
+            echo "Inspire Git Toolkit v3.1.0"
             ;;
 
         init|gi)
