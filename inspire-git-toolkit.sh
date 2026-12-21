@@ -490,6 +490,21 @@ gs() {
 }
 
 
+_inspire_print_commit_types() {
+    echo -e "${BOLD}Commit Types:${RESET}"
+    echo -e "   ${CYAN}feat${RESET}      A new feature"
+    echo -e "   ${CYAN}fix${RESET}       A bug fix"
+    echo -e "   ${CYAN}docs${RESET}      Documentation changes only"
+    echo -e "   ${CYAN}style${RESET}     Formatting, whitespace (no logic change)"
+    echo -e "   ${CYAN}refactor${RESET}  Code restructuring (no feature/fix)"
+    echo -e "   ${CYAN}test${RESET}      Adding or updating tests"
+    echo -e "   ${CYAN}chore${RESET}     Build process, tooling, maintenance"
+    echo -e "   ${CYAN}perf${RESET}      Performance improvements"
+    echo -e "   ${CYAN}build${RESET}     Build system or dependency changes"
+    echo -e "   ${CYAN}ci${RESET}        CI/CD configuration changes"
+    echo -e "   ${CYAN}revert${RESET}    Reverting a previous commit"
+}
+
 # ================================================================
 #  gq — Manual Quick Commit  (conventional commit + validation)
 #
@@ -513,18 +528,7 @@ gq() {
         echo -e "   ${CYAN}-f, --force${RESET}  Skip commit message validation; use any message or default (\"chore: forced commit\")."
         echo -e "   ${CYAN}-h, --help${RESET}   Show this help message and exit."
         echo -e ""
-        echo -e "${BOLD}Commit Types:${RESET}"
-        echo -e "   ${CYAN}feat${RESET}      A new feature"
-        echo -e "   ${CYAN}fix${RESET}       A bug fix"
-        echo -e "   ${CYAN}docs${RESET}      Documentation changes only"
-        echo -e "   ${CYAN}style${RESET}     Formatting, whitespace (no logic change)"
-        echo -e "   ${CYAN}refactor${RESET}  Code restructuring (no feature/fix)"
-        echo -e "   ${CYAN}test${RESET}      Adding or updating tests"
-        echo -e "   ${CYAN}chore${RESET}     Build process, tooling, maintenance"
-        echo -e "   ${CYAN}perf${RESET}      Performance improvements"
-        echo -e "   ${CYAN}build${RESET}     Build system or dependency changes"
-        echo -e "   ${CYAN}ci${RESET}        CI/CD configuration changes"
-        echo -e "   ${CYAN}revert${RESET}    Reverting a previous commit"
+        _inspire_print_commit_types
         echo -e ""
         echo -e "${BOLD}Validation Rules:${RESET}"
         echo -e "   • Must match pattern:  ${YELLOW}<type>: <description>${RESET}"
@@ -749,6 +753,14 @@ gc() {
         echo -e "   Stages the given files or directories and commits locally."
         echo -e "   If no paths are given, stages all changes with git add ."
         echo -e "   Unlike gq, gc does not push."
+        echo -e ""
+        _inspire_print_commit_types
+        echo -e ""
+        echo -e "${BOLD}Validation Rules:${RESET}"
+        echo -e "   • Must match pattern:  ${YELLOW}<type>: <description>${RESET}"
+        echo -e "   • Description must be at least 10 characters"
+        echo -e "   • Vague single-word descriptions are rejected"
+        echo -e "     (e.g. update, changes, fix, minor, misc, wip, temp)"
         echo -e ""
         echo -e "${BOLD}Examples:${RESET}"
         echo -e "   ${GREEN}gc \"feat: add login form\"${RESET}"
@@ -1798,7 +1810,7 @@ igt() {
             ;;
 
         version)
-            echo "Inspire Git Toolkit v3.2.0"
+            echo "Inspire Git Toolkit v3.3.0"
             ;;
 
         init|gi)
