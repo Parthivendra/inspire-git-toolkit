@@ -6,7 +6,7 @@ set -e
 # Supports Bash and zsh users on macOS and Linux
 # ================================================
 
-VERSION="3.3.0"
+VERSION="3.3.1"
 URL="https://raw.githubusercontent.com/parthivendra/inspire-git-toolkit/main/inspire-git-toolkit.sh"
 DEST="$HOME/.local/share/inspire-git-toolkit.sh"
 SOURCE_LINE="source \"$DEST\""
