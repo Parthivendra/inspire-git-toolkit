@@ -83,6 +83,7 @@ _inspire_git_toolkit() {
 gs()  { _inspire_git_toolkit gs "\$@"; }
 gf()  { _inspire_git_toolkit gf "\$@"; }
 gq()  { _inspire_git_toolkit gq "\$@"; }
+gp()  { _inspire_git_toolkit gp "\$@"; }
 gc()  { _inspire_git_toolkit gc "\$@"; }
 gqa() { _inspire_git_toolkit gqa "\$@"; }
 gl()  { _inspire_git_toolkit gl "\$@"; }
