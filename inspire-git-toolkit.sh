@@ -1777,7 +1777,7 @@ igt() {
             ;;
 
         version)
-            echo "Inspire Git Toolkit v3.3.1"
+            echo "Inspire Git Toolkit v3.3.2"
             ;;
 
         init|gi)
